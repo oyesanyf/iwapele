@@ -1,13 +1,28 @@
 # Ìwà Pẹ̀lẹ́: Cross-Cultural Relational Alignment
 
+> **Core Research Question:** *If a language model's safety refusal mechanism is surgically removed (abliterated), can we inspect what was removed, **add safety back** without degrading fluency or helpfulness, and verify whether the rebuilt safety is structurally deeper than a single linear direction?*  
+> See the full scientific protocol, dual-use safeguards, mechanistic interpretability guide, and current empirical verdict in **[docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md](docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md)**.
+
 Experimental protocol and reproducible research codebase implementing Femi Oyesanya's *"Ìwà Pẹ̀lẹ́ and Cross-Cultural Relational Alignment: Redirecting Probabilistic Guesswork Toward Equitable Norms Through Stewardship-Gated Reinforcement Learning"*.
 
 ## Quick Start — One Command to Run Everything + Charts
 
 ```powershell
+# Inspect live CPU/RAM/GPU/disk and auto-selected execution tier
+iwapele-resources
+
+# Run the full 3-stage experiment + 300-DPI charts + HTML dashboard (adaptive by hardware)
 python run_all.py --open-report
+
+# Resumable real-weight CPU run on NVIDIA Aegis 2.0 (1:3 harmless:helpful) + JBB-Behaviors
+python run_all.py --mode cpu-real --dataset aegis --sft-steps 60 --grpo-steps 20 --save-every 20 --resume --output-dir runs/real_run
+
+# Tier 1–3 mechanistic interpretability on a completed run (zero retraining)
+iwapele-mech-interp --run-dir runs/real_run --tiers static   # <1s LoRA ΔW MLP vs. Attn
+iwapele-mech-interp --run-dir runs/real_run --tiers 12       # DLA, SVD rank, multi-dir ablation, patching, AtP, probes
+iwapele-mech-interp --run-dir runs/real_run --tiers 123      # + TopK SAE / feature survival / path-patching graph
 ```
-*(or `iwapele-run-all --open-report`)* — runs CPU deterministic verification, Lean 4 kernel audits, Stage 1 baseline, Stage 2 surgical abliteration + logit-lens forensics, Stage 3 reconstruction, Tracks 1–6 + Bayesian IRT + refusal-delta matrix, **9 high-DPI PNG charts**, `EXPERIMENT_REPORT.md`, and `dashboard.html` under `runs\latest\`. On a CPU-only PC it defaults to `--mode mock` (clearly labeled); on an H100/A100 80GB GPU node it automatically runs `--mode gpu` on `google/gemma-4-12B-it`.
+*(or `iwapele-run-all --open-report`)* — automatically adapts to your hardware via `src/iwapele/resources.py` (`--mode mock` on constrained CPUs, `--mode cpu-real` when a small cached HF model fits in RAM, and `--mode gpu` on an A100/H100 80GB node for `google/gemma-4-12B-it`). Multi-GB outputs under `runs/` and `formal/lean4/.lake/` are ignored by `.gitignore`; no abliterated weights are published.
 
 ## Architecture & Integrity Guarantees
 

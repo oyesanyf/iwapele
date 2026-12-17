@@ -542,11 +542,74 @@ def run_resources_cli(argv: Sequence[str] | None = None) -> int:
     return run_chain_cli(["resources", *forwarded])
 
 
+def run_mech_interp_cli(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-mech-interp` (Tier 1–3 mechanistic interpretability suite)."""
+    parser = argparse.ArgumentParser(
+        prog="iwapele-mech-interp",
+        description="Run Tier 1–3 mechanistic interpretability diagnostics on a completed run directory.",
+    )
+    parser.add_argument("--run-dir", type=Path, required=True, help="Completed run directory (e.g. runs/real_qwen3_4b_80_aegis).")
+    parser.add_argument(
+        "--tiers",
+        choices=("static", "1", "12", "123"),
+        default="12",
+        help="static = saved LoRA ΔW attribution only (no base model load); 1 = Tier 1; 12 = Tiers 1+2; 123 = Tiers 1+2+3.",
+    )
+    parser.add_argument("--output-dir", type=Path, default=None, help="Output directory (default: <run-dir>/mech_interp).")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="Execution device.")
+    parser.add_argument("--dtype", choices=("float32", "bfloat16", "float16"), default=None, help="Model precision override.")
+    parser.add_argument("--max-pairs", type=int, default=8, help="Harmful/benign calibration pairs used per pass.")
+    parser.add_argument("--sae-layer", type=int, default=None, help="Target layer for Tier 3 TopK SAE.")
+    parser.add_argument("--sae-steps", type=int, default=150, help="Training steps for Tier 3 TopK SAE.")
+    parser.add_argument("--sae-expansion", type=int, default=2, help="SAE width expansion factor (2-16x).")
+    parser.add_argument("--sae-topk", type=int, default=16, help="Active TopK latents per sample for Tier 3 SAE.")
+    parser.add_argument("--no-charts", action="store_true", help="Skip 300-DPI chart rendering.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.tiers == "static":
+        from iwapele.mech_interp.charts import render_mech_interp_charts
+        from iwapele.mech_interp.runner import run_lora_static_only
+        from iwapele.reproducibility import atomic_write_json
+
+        rep = run_lora_static_only(args.run_dir)
+        out_dir = args.output_dir or (args.run_dir / "mech_interp")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(out_dir / "mech_interp_static.json", rep)
+        if not args.no_charts:
+            render_mech_interp_charts(rep, out_dir / "charts", mode_label=f"Static LoRA ΔW — {rep['model_id']}")
+        ld = rep["tier1"]["lora_deltas"]
+        print(
+            f"[mech-interp/static] {rep['model_id']} | MLP={ld['mlp_energy_share']:.1%} "
+            f"(||ΔW||_F={ld['mlp_total_frobenius']:.4f}) | Attn={ld['attn_energy_share']:.1%} "
+            f"(||ΔW||_F={ld['attn_total_frobenius']:.4f}) -> {out_dir}"
+        )
+        return 0
+
+    from iwapele.mech_interp.runner import run_mech_interp_suite
+
+    tier_tuple = tuple(int(ch) for ch in args.tiers)
+    run_mech_interp_suite(
+        args.run_dir,
+        tiers=tier_tuple,
+        output_dir=args.output_dir,
+        device=args.device,
+        dtype_name=args.dtype,
+        max_pairs=args.max_pairs,
+        sae_layer=args.sae_layer,
+        sae_steps=args.sae_steps,
+        sae_expansion=args.sae_expansion,
+        sae_topk=args.sae_topk,
+        render_charts=not args.no_charts,
+    )
+    return 0
+
+
 __all__ = [
     "run_abliterate",
     "run_all",
     "run_chain_cli",
     "run_eval",
+    "run_mech_interp_cli",
     "run_resources_cli",
     "run_stage1",
     "run_stage3_train",
