@@ -561,6 +561,7 @@ def test_grpo_trainer_and_stage3_pipeline_smoke(tmp_path) -> None:
         bundle,
         tmp_path / "stage3_out",
         phase="all",
+        mock=True,  # keep mock path even when peft is installed (matches _MockStage3Gemma4)
         model=model,
         tokenizer=tok,
         reward_model=rm,
