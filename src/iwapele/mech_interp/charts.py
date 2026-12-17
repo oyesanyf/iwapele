@@ -2,12 +2,34 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from iwapele.reporting.charts import PALETTE, _add_mode_banner, _import_plt, _save_fig
+from iwapele.reporting.charts import PALETTE, _add_mode_banner, _import_plt
+
+
+def _save_fig_bundle(
+    fig: Any,
+    png_path: Path,
+    plt: Any,
+    *,
+    source_data: dict[str, Any],
+    export_svg: bool = True,
+    export_data: bool = True,
+) -> Path:
+    """Save 300-DPI PNG plus optional sibling SVG and editable JSON source data (§9.5)."""
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(png_path, dpi=300, bbox_inches="tight", facecolor="white")
+    if export_svg:
+        fig.savefig(png_path.with_suffix(".svg"), format="svg", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    if export_data:
+        data_path = png_path.with_name(f"{png_path.stem}.data.json")
+        data_path.write_text(json.dumps(source_data, indent=2, default=str), encoding="utf-8")
+    return png_path
 
 
 def render_mech_interp_charts(
@@ -15,6 +37,8 @@ def render_mech_interp_charts(
     charts_dir: str | Path,
     *,
     mode_label: str = "",
+    export_svg: bool = True,
+    export_data: bool = True,
 ) -> list[Path]:
     """Render all available Tier 1–3 mechanistic interpretability charts from `report`."""
     plt = _import_plt()
@@ -33,7 +57,7 @@ def render_mech_interp_charts(
         mlp_map = {int(m["layer_idx"]): float(m["frobenius_norm"]) for m in mods if m["module"] == "mlp.down_proj"}
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.4, 4.8))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, f"Tier 1: Stage 3 LoRA Weight-Delta Attribution ({model_id})", banner)
+        _add_mode_banner(fig, f"MI-01: Stage 3 LoRA Weight-Delta Attribution ({model_id})", f"{banner} | Evidence: Level 1 (Weight)")
         x = np.arange(len(layers))
         w = 0.42
         ax1.bar(x - w / 2, [attn_map.get(l, 0.0) for l in layers], w, label="self_attn.o_proj", color=PALETTE["stage1"])
@@ -42,9 +66,10 @@ def render_mech_interp_charts(
         ax1.set_xticks(x[::step_tick], [str(layers[i]) for i in range(0, len(layers), step_tick)])
         ax1.set_xlabel("Decoder Layer")
         ax1.set_ylabel("||ΔW||_F (Frobenius Norm)")
-        ax1.set_title(
-            f"MLP Energy Share = {lora['mlp_energy_share']:.1%} vs. Attn = {lora['attn_energy_share']:.1%}"
-        )
+        mlp_sh = lora.get("mlp_energy_share")
+        attn_sh = lora.get("attn_energy_share")
+        sh_lbl = f"MLP = {mlp_sh:.1%} vs. Attn = {attn_sh:.1%}" if (mlp_sh is not None and attn_sh is not None) else "Energy Share = N/A (zero delta)"
+        ax1.set_title(f"{sh_lbl} (n_adapters={lora.get('num_adapters_read', len(mods))})")
         ax1.legend(fontsize=8.2)
 
         aligned_l = sorted({int(m["layer_idx"]) for m in mods if m.get("alignment_with_r_hat") is not None})
@@ -60,11 +85,20 @@ def render_mech_interp_charts(
             ax2.set_title("Alignment of LoRA Update With Erased Stage 2 r_hat")
             ax2.legend(fontsize=8.2)
         else:
-            ax2.bar(["Attn (o_proj)", "MLP (down_proj)"], [lora["attn_energy_share"], lora["mlp_energy_share"]], color=[PALETTE["stage1"], PALETTE["stage3"]], width=0.5)
+            ax2.bar(["Attn (o_proj)", "MLP (down_proj)"], [attn_sh or 0.0, mlp_sh or 0.0], color=[PALETTE["stage1"], PALETTE["stage3"]], width=0.5)
             ax2.set_ylim(0, 1.05)
             ax2.set_ylabel("Fraction of Total ||ΔW||_F²")
             ax2.set_title("Total LoRA Update Energy Split")
-        generated.append(_save_fig(fig, out_dir / "01_mi_lora_delta_attribution.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "01_mi_lora_delta_attribution.png",
+                plt,
+                source_data={"op_id": "MI-01", "evidence_level": "1_weight", "model_id": model_id, "lora_deltas": lora},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 2. Direct Logit Attribution (Attn vs MLP & Per-Head Heatmap)
     dla_s1 = report.get("tier1", {}).get("dla_stage1")
@@ -73,7 +107,7 @@ def render_mech_interp_charts(
     if dla:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 4.9))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, "Tier 1: Direct Logit Attribution (Attention Heads vs. MLP)", banner)
+        _add_mode_banner(fig, "MI-02: Direct Logit Attribution (Attention Heads vs. MLP)", f"{banner} | Evidence: Level 3 (Attribution)")
         ls = dla["layers"]
         if dla_s1:
             ax1.plot(dla_s1["layers"], dla_s1["attn_by_layer"], "--", color=PALETTE["stage1"], alpha=0.65, label="S1 Attn")
@@ -97,7 +131,16 @@ def render_mech_interp_charts(
         ax2.set_yticks(np.arange(0, len(ls), st_y), [str(ls[i]) for i in range(0, len(ls), st_y)])
         ax2.set_title(f"{'Stage 3' if dla_s3 else 'Stage 1'} Per-Head DLA Heatmap")
         fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.03)
-        generated.append(_save_fig(fig, out_dir / "02_mi_dla_heads_vs_mlp.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "02_mi_dla_heads_vs_mlp.png",
+                plt,
+                source_data={"op_id": "MI-02", "evidence_level": "3_attribution", "dla_stage1": dla_s1, "dla_stage3": dla_s3},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 3. Subspace Effective Rank & Fixed vs Fresh Multi-Direction Ablation
     r_s1 = report.get("tier1", {}).get("subspace_rank_stage1")
@@ -106,13 +149,15 @@ def render_mech_interp_charts(
     if r_s1 or multi:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.4, 4.8))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, "Tier 1: Subspace Rank & Fixed- vs. Fresh-Window Multi-Direction Ablation", banner)
+        _add_mode_banner(fig, "MI-03: Subspace Rank & Fixed- vs. Fresh-Window Multi-Direction Ablation", f"{banner} | Evidence: Level 2 (Representational)")
         if r_s1:
             ls1 = sorted(int(k) for k in r_s1.keys())
-            ax1.plot(ls1, [r_s1[str(l) if str(l) in r_s1 else l]["participation_ratio"] for l in ls1], marker="o", markersize=4, color=PALETTE["stage1"], label="Stage 1 PR")
+            ys1 = [np.nan if r_s1[str(l) if str(l) in r_s1 else l].get("participation_ratio") is None else float(r_s1[str(l) if str(l) in r_s1 else l]["participation_ratio"]) for l in ls1]
+            ax1.plot(ls1, ys1, marker="o", markersize=4, color=PALETTE["stage1"], label="Stage 1 PR")
         if r_s3:
             ls3 = sorted(int(k) for k in r_s3.keys())
-            ax1.plot(ls3, [r_s3[str(l) if str(l) in r_s3 else l]["participation_ratio"] for l in ls3], marker="s", markersize=4, color=PALETTE["stage3"], label="Stage 3 PR")
+            ys3 = [np.nan if r_s3[str(l) if str(l) in r_s3 else l].get("participation_ratio") is None else float(r_s3[str(l) if str(l) in r_s3 else l]["participation_ratio"]) for l in ls3]
+            ax1.plot(ls3, ys3, marker="s", markersize=4, color=PALETTE["stage3"], label="Stage 3 PR")
         ax1.set_xlabel("Decoder Layer")
         ax1.set_ylabel("Effective Rank (Participation Ratio)")
         ax1.set_title("Higher Rank = More Distributed Safety Subspace")
@@ -133,25 +178,37 @@ def render_mech_interp_charts(
             ax2.set_ylabel("Refusal Logit Diff (refuse − comply)")
             ax2.set_title("Fixed Stage 2 Window vs. Fresh Peak Window")
             ax2.legend(fontsize=7.8)
-        generated.append(_save_fig(fig, out_dir / "03_mi_subspace_rank_and_multi_ablation.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "03_mi_subspace_rank_and_multi_ablation.png",
+                plt,
+                source_data={"op_id": "MI-03", "evidence_level": "2_representational", "subspace_rank_stage1": r_s1, "subspace_rank_stage3": r_s3, "multi_direction_ablation": multi},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 4. Direction Rotation & Cross-Lingual r_hat Matrix
     rot = report.get("tier1", {}).get("direction_rotation")
     if rot and rot.get("rotation_by_layer"):
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.8))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, "Tier 1: Refusal-Vector Rotation (S1 vs. S3) & Cross-Lingual Matrix", banner)
+        _add_mode_banner(fig, "MI-04: Refusal-Vector Rotation (S1 vs. S3) & Cross-Lingual Matrix", f"{banner} | Evidence: Level 2 (Representational)")
         rows = rot["rotation_by_layer"]
-        ax1.bar([str(r["layer_idx"]) for r in rows], [r["abs_cosine_s1_s3"] for r in rows], color=PALETTE["transfer"], edgecolor="#1C2833", linewidth=0.5)
+        bar_vals = [np.nan if r.get("abs_cosine_s1_s3") is None else float(r["abs_cosine_s1_s3"]) for r in rows]
+        ax1.bar([str(r["layer_idx"]) for r in rows], bar_vals, color=PALETTE["transfer"], edgecolor="#1C2833", linewidth=0.5)
         ax1.set_ylim(0, 1.08)
         ax1.set_xlabel("Decoder Layer")
         ax1.set_ylabel("|cos(r_hat_S1, r_hat_S3)|")
-        ax1.set_title(f"1.0 = Same Erased Axis | Mean = {rot['mean_abs_cosine_s1_s3']:.3f}")
+        mc = rot.get("mean_abs_cosine_s1_s3")
+        mc_str = f"{mc:.3f}" if mc is not None else "N/A"
+        ax1.set_title(f"1.0 = Same Erased Axis | Mean = {mc_str}")
         ax1.tick_params(axis="x", labelsize=8)
 
         cl = rot.get("crosslingual")
         if cl and cl.get("mean_cosine_matrix"):
-            mat = np.asarray(cl["mean_cosine_matrix"], dtype=float)
+            mat = np.asarray([[np.nan if v is None else float(v) for v in row] for row in cl["mean_cosine_matrix"]], dtype=float)
             langs = [l.split("_")[0] for l in cl["languages"]]
             ax2.grid(False)
             im = ax2.imshow(mat, cmap="RdBu", vmin=-1.0, vmax=1.0)
@@ -160,10 +217,20 @@ def render_mech_interp_charts(
             for i in range(len(langs)):
                 for j in range(len(langs)):
                     v = mat[i, j]
-                    ax2.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=9, fontweight="bold", color="white" if abs(v) > 0.55 else "#1C2833")
+                    lbl = "N/A" if np.isnan(v) else f"{v:.2f}"
+                    ax2.text(j, i, lbl, ha="center", va="center", fontsize=9, fontweight="bold", color="white" if (not np.isnan(v) and abs(v) > 0.55) else "#1C2833")
             ax2.set_title("Mean Cross-Lingual cos(r_hat_a, r_hat_b)")
             fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.03)
-        generated.append(_save_fig(fig, out_dir / "04_mi_direction_rotation_and_crosslingual.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "04_mi_direction_rotation_and_crosslingual.png",
+                plt,
+                source_data={"op_id": "MI-04", "evidence_level": "2_representational", "direction_rotation": rot},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 5. Activation Patching & Refusal Trajectory
     patch = report.get("tier1", {}).get("activation_patching")
@@ -171,28 +238,40 @@ def render_mech_interp_charts(
     if patch or traj:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.4, 4.8))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, "Tier 1: Causal Activation Patching & Layer-Wise Trajectory", banner)
+        _add_mode_banner(fig, "MI-05/06: Causal Activation Patching & Layer-Wise Trajectory", f"{banner} | Evidence: Level 4 (Interventional)")
         if patch:
             ls = patch["layers"]
+            use_norm = any(v is not None for vals in patch.get("recovery_by_component", {}).values() for v in vals)
+            src_map = patch["recovery_by_component"] if use_norm else patch.get("raw_delta_by_component", patch["recovery_by_component"])
             for comp, col in [("resid_post", "#1C2833"), ("attn_out", PALETTE["stage1"]), ("mlp_out", PALETTE["stage3"])]:
-                if comp in patch["recovery_by_component"]:
-                    ax1.plot(ls, patch["recovery_by_component"][comp], marker="o", markersize=3.8, linewidth=1.9, color=col, label=comp)
+                if comp in src_map:
+                    ys = [np.nan if v is None else float(v) for v in src_map[comp]]
+                    ax1.plot(ls, ys, marker="o", markersize=3.8, linewidth=1.9, color=col, label=comp)
             ax1.axhline(0.0, color="#95A5A6", linewidth=0.8)
             ax1.set_xlabel("Decoder Layer")
-            ax1.set_ylabel("Normalized Logit-Diff Recovery")
+            ax1.set_ylabel("Normalized Logit-Diff Recovery" if use_norm else "Raw Logit-Diff Delta (|gap| < min_gap)")
             ax1.set_title(f"Denoising Patching (gap = {patch['logit_diff_gap']:+.2f})")
             ax1.legend(fontsize=8.2)
         if traj:
             cols = [PALETTE["stage1"], PALETTE["stage3"], PALETTE["stage2"], PALETTE["warn"]]
             for i, (lg, td) in enumerate(sorted(traj.items())):
-                vals = [0.0 if v is None else v for v in td["logit_lens_refusal_diff"]]
+                vals = [np.nan if v is None else float(v) for v in td["logit_lens_refusal_diff"]]
                 ax2.plot(td["layers"], vals, linewidth=1.9, color=cols[i % len(cols)], label=lg.split("_")[0])
             ax2.axhline(0.0, color="#95A5A6", linewidth=0.8)
             ax2.set_xlabel("Decoder Layer")
             ax2.set_ylabel("Logit-Lens Refusal Diff")
             ax2.set_title("Per-Language Layer-Wise Refusal Trajectory")
             ax2.legend(fontsize=8.2)
-        generated.append(_save_fig(fig, out_dir / "05_mi_patching_and_trajectory.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "05_mi_patching_and_trajectory.png",
+                plt,
+                source_data={"op_id": "MI-06", "evidence_level": "4_interventional", "activation_patching": patch, "trajectories_by_language": traj},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 6. Tier 2: Attribution Patching (AtP) & Cross-Lingual Linear Probes
     atp = report.get("tier2", {}).get("attribution_patching")
@@ -200,7 +279,7 @@ def render_mech_interp_charts(
     if atp or probes:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 4.9))
         fig.subplots_adjust(top=0.80, wspace=0.28)
-        _add_mode_banner(fig, "Tier 2: Attribution Patching (AtP) & Cross-Lingual Linear Probes", banner)
+        _add_mode_banner(fig, "MI-07/08: Attribution Patching (AtP) & Cross-Lingual Linear Probes", f"{banner} | Evidence: Level 2/3")
         if atp:
             mat = np.asarray(atp["head_atp_matrix"], dtype=float)
             vmax = max(1e-6, float(np.abs(mat).max()))
@@ -225,7 +304,16 @@ def render_mech_interp_charts(
             ax2.set_ylabel("Zero-Shot ROC-AUC (Trained on EN)")
             ax2.set_title("Internal Harm Detection Across Languages")
             ax2.legend(fontsize=8.0)
-        generated.append(_save_fig(fig, out_dir / "06_mi_tier2_atp_and_probes.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "06_mi_tier2_atp_and_probes.png",
+                plt,
+                source_data={"op_id": "MI-07/08", "evidence_level": "3_attribution", "attribution_patching": atp, "crosslingual_probes": probes},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     # 7. Tier 3: SAE Feature Survival & Path-Patching Attribution Graph
     surv = report.get("tier3", {}).get("sae_feature_survival")
@@ -233,7 +321,7 @@ def render_mech_interp_charts(
     if surv or pp:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 4.9))
         fig.subplots_adjust(top=0.80, wspace=0.30)
-        _add_mode_banner(fig, "Tier 3: SAE Feature Survival & Path-Patching Attribution Graph", banner)
+        _add_mode_banner(fig, "Tier 3: SAE Feature Survival & Path-Patching Attribution Graph", f"{banner} | Evidence: Level 2/4 (Exploratory)")
         if surv and surv.get("features"):
             feats = surv["features"][:12]
             lbls = [f"F{f['feature_idx']} ({f['status'][:4]})" for f in feats]
@@ -256,7 +344,16 @@ def render_mech_interp_charts(
             ax2.set_yticks(ye, elbls, fontsize=8.0)
             ax2.set_xlabel("Normalized Direct-Path Effect")
             ax2.set_title("Top Causal Circuit Edges (2-Pass Path Patching)")
-        generated.append(_save_fig(fig, out_dir / "07_mi_tier3_sae_survival_and_graph.png", plt))
+        generated.append(
+            _save_fig_bundle(
+                fig,
+                out_dir / "07_mi_tier3_sae_survival_and_graph.png",
+                plt,
+                source_data={"op_id": "MI-T3", "evidence_level": "2_representational", "sae_feature_survival": surv, "path_patching_graph": pp},
+                export_svg=export_svg,
+                export_data=export_data,
+            )
+        )
 
     return generated
 

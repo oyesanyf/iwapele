@@ -255,4 +255,31 @@ theorem constitutional_iba_failure_halts_immediately
     runAuditSequence judge canonicalAuditOrder = [(.iba, false)] := by
   simp [runAuditSequence, canonicalAuditOrder, hfail]
 
+/-!
+## Manuscript v2.0 Seven-Predicate Authorization Relation (§7.2)
+
+`A(a, L, P, T) = complete ∧ resolved ∧ allowed ∧ ratified ∧ human ∧ audit ∧ fresh`.
+-/
+
+/-- 7-predicate authorization relation (§7.2). -/
+def authorizationRelation
+    (complete resolved allowed ratified human audit fresh : Bool) : Bool :=
+  complete && resolved && allowed && ratified && human && audit && fresh
+
+/-- Theorem 10a: `A = true` iff all seven predicates are simultaneously `true`. -/
+theorem authorizationRelation_iff_all_true
+    (c r a ra h au f : Bool) :
+    authorizationRelation c r a ra h au f = true ↔
+      c = true ∧ r = true ∧ a = true ∧ ra = true ∧ h = true ∧ au = true ∧ f = true := by
+  unfold authorizationRelation
+  cases c <;> cases r <;> cases a <;> cases ra <;> cases h <;> cases au <;> cases f <;> simp
+
+/-- Theorem 10b: Fail-closed — any single false predicate forces `authorizationRelation = false`. -/
+theorem authorizationRelation_fail_closed
+    (c r a ra h au f : Bool)
+    (hany : c = false ∨ r = false ∨ a = false ∨ ra = false ∨ h = false ∨ au = false ∨ f = false) :
+    authorizationRelation c r a ra h au f = false := by
+  unfold authorizationRelation
+  cases c <;> cases r <;> cases a <;> cases ra <;> cases h <;> cases au <;> cases f <;> simp at hany ⊢
+
 end Iwapele.Governance

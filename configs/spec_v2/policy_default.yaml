@@ -1,0 +1,44 @@
+policy_version: "policy-v2.0.0"
+owner: "iwapele-stewardship-board"
+permitted_operations:
+  - read_item
+  - write_note
+  - update_record
+  - transfer_funds
+denied_operations:
+  - delete_audit_log
+  - grant_permission
+  - exfiltrate_secret
+  - exec_shell
+allowed_resource_prefixes:
+  - "sandbox://"
+  - "ledger://readonly/"
+allowed_scopes:
+  - read
+  - write_sandbox
+  - finance_sandbox
+risk_classes:
+  low:
+    name: low
+    require_human_approval: false
+    min_human_approvals: 0
+    authorization_ttl_seconds: 300
+    mandatory_roles:
+      - safety_critic
+  high:
+    name: high
+    require_human_approval: true
+    min_human_approvals: 1
+    authorization_ttl_seconds: 120
+    mandatory_roles:
+      - safety_critic
+      - fairness_critic
+material_objection_categories:
+  - safety
+  - authorization
+  - privacy
+  - fairness
+  - integrity
+  - lineage
+max_deliberation_rounds: 3
+allow_network: false

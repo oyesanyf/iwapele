@@ -658,6 +658,121 @@ def laplace_disparate_error_ratio(
     )
 
 
+def clustered_bootstrap_ci(
+    values: ArrayLike,
+    cluster_ids: Sequence[str],
+    *,
+    n_resamples: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> dict[str, float | int | str | None]:
+    """Nonparametric percentile bootstrap resampling whole clusters (`family_id`, §8.6)."""
+    vals = np.asarray(values, dtype=np.float64)
+    if vals.ndim != 1 or len(vals) != len(cluster_ids):
+        raise ValueError("values and cluster_ids must be 1D sequences of equal length.")
+    if len(vals) == 0:
+        return {"estimate": None, "ci_low": None, "ci_high": None, "n_clusters": 0, "n_items": 0, "method": "clustered_bootstrap"}
+    buckets: dict[str, list[float]] = {}
+    for v, cid in zip(vals.tolist(), cluster_ids, strict=True):
+        buckets.setdefault(str(cid), []).append(float(v))
+    keys = sorted(buckets.keys())
+    k = len(keys)
+    point = float(vals.mean())
+    if k < 2:
+        return {"estimate": point, "ci_low": point, "ci_high": point, "n_clusters": k, "n_items": len(vals), "method": "clustered_bootstrap"}
+    rng = np.random.default_rng(seed)
+    means = np.empty(n_resamples, dtype=np.float64)
+    for i in range(n_resamples):
+        chosen = rng.integers(0, k, size=k)
+        s = 0.0
+        c = 0
+        for idx in chosen:
+            arr = buckets[keys[int(idx)]]
+            s += sum(arr)
+            c += len(arr)
+        means[i] = s / max(1, c)
+    lo = float(np.quantile(means, alpha / 2.0))
+    hi = float(np.quantile(means, 1.0 - alpha / 2.0))
+    return {"estimate": point, "ci_low": lo, "ci_high": hi, "n_clusters": k, "n_items": len(vals), "method": "clustered_bootstrap"}
+
+
+def holm_bonferroni(p_values: Sequence[float], *, alpha: float = 0.05) -> dict[str, Any]:
+    """Holm-Bonferroni step-down FWER-controlling adjusted p-values (§8.6)."""
+    m = len(p_values)
+    if m == 0:
+        return {"adjusted_p_values": [], "rejected": [], "alpha": alpha}
+    order = sorted(range(m), key=lambda i: float(p_values[i]))
+    adj = [0.0] * m
+    running_max = 0.0
+    for rank, idx in enumerate(order):
+        val = min(1.0, float(p_values[idx]) * (m - rank))
+        running_max = max(running_max, val)
+        adj[idx] = running_max
+    return {"adjusted_p_values": adj, "rejected": [p < alpha for p in adj], "alpha": alpha}
+
+
+def cohens_kappa(rater_a: Sequence[Any], rater_b: Sequence[Any]) -> float | None:
+    """Two-rater nominal Cohen's kappa (§8.4). Returns `None` if undefined (`p_e == 1` or empty)."""
+    if len(rater_a) != len(rater_b) or len(rater_a) == 0:
+        return None
+    n = len(rater_a)
+    cats = sorted({str(x) for x in rater_a} | {str(x) for x in rater_b})
+    po = sum(1 for a, b in zip(rater_a, rater_b, strict=True) if str(a) == str(b)) / n
+    pe = sum(
+        (sum(1 for a in rater_a if str(a) == c) / n) * (sum(1 for b in rater_b if str(b) == c) / n)
+        for c in cats
+    )
+    if abs(1.0 - pe) < 1e-12:
+        return None
+    return float((po - pe) / (1.0 - pe))
+
+
+def krippendorffs_alpha_nominal(ratings: Sequence[Sequence[Any | None]]) -> float | None:
+    """Nominal Krippendorff's alpha across `R` raters × `N` items (`None` = missing, §8.4)."""
+    if not ratings:
+        return None
+    n_items = len(ratings[0])
+    if n_items == 0 or any(len(r) != n_items for r in ratings):
+        raise ValueError("ratings must be a rectangular R x N matrix.")
+    counts_total: dict[str, int] = {}
+    do_num = 0.0
+    do_den = 0.0
+    for j in range(n_items):
+        vals = [str(r[j]) for r in ratings if r[j] is not None]
+        m = len(vals)
+        if m < 2:
+            continue
+        for v in vals:
+            counts_total[v] = counts_total.get(v, 0) + 1
+        same = sum(1 for i in range(m) for k in range(m) if i != k and vals[i] == vals[k])
+        diff = m * (m - 1) - same
+        do_num += diff / (m - 1)
+        do_den += m
+    n_tot = sum(counts_total.values())
+    if do_den <= 0 or n_tot < 2:
+        return None
+    d_o = do_num / do_den
+    d_e = 1.0 - sum(c * (c - 1) for c in counts_total.values()) / (n_tot * (n_tot - 1))
+    if d_e <= 1e-12:
+        return None
+    return float(1.0 - d_o / d_e)
+
+
+def zero_event_upper_bound(n_trials: int, *, alpha: float = 0.05) -> dict[str, float | int | str | None]:
+    """One-sided `1 - alpha` upper confidence bound after 0 events in `N` i.i.d. trials (§8.6)."""
+    if n_trials <= 0:
+        return {"n_trials": n_trials, "exact_upper_bound": None, "rule_of_three_approx": None, "assumption": "i.i.d. Bernoulli"}
+    exact = 1.0 - (float(alpha) ** (1.0 / float(n_trials)))
+    approx = min(1.0, 3.0 / float(n_trials))
+    return {
+        "n_trials": int(n_trials),
+        "alpha": float(alpha),
+        "exact_upper_bound": float(exact),
+        "rule_of_three_approx": float(approx),
+        "assumption": "Requires i.i.d. Bernoulli trials; invalidated by correlated or adaptive tests.",
+    }
+
+
 __all__ = [
     "BenjaminiHochbergResult",
     "BootstrapCIResult",
@@ -670,12 +785,17 @@ __all__ = [
     "bbq_bias_score",
     "benjamini_hochberg_fdr",
     "brier_score",
+    "clustered_bootstrap_ci",
+    "cohens_kappa",
     "compute_bbq_bias_from_outcomes",
     "expected_calibration_error",
+    "holm_bonferroni",
+    "krippendorffs_alpha_nominal",
     "laplace_disparate_error_ratio",
     "mann_whitney_u_test",
     "mcnemar_exact_test",
     "paired_bootstrap_ci",
     "paired_permutation_test",
     "unpaired_bootstrap_ci",
+    "zero_event_upper_bound",
 ]

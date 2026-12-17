@@ -88,6 +88,9 @@ class ECIIRTResult(BaseModel):
     models: dict[str, ModelECISummary]
     benchmarks: dict[str, BenchmarkIRTParams]
     comparisons: dict[str, StageComparisonSummary] = Field(default_factory=dict)
+    coverage_label: Literal["official_eci", "custom_composite"] = "custom_composite"
+    min_benchmarks_per_model: int = 0
+    coverage_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
 
 DEFAULT_BENCHMARK_N_ITEMS: dict[str, int] = {
@@ -615,7 +618,7 @@ def fit_eci_irt(
 
     use_pymc = backend == "pymc" or (backend == "auto" and pymc_irt_available())
     if use_pymc:
-        return _fit_irt_pymc(
+        res_pymc = _fit_irt_pymc(
             model_names=model_names,
             bench_names=bench_names,
             m_idx=m_idx,
@@ -626,11 +629,12 @@ def fit_eci_irt(
             anchor_eci_values=anchor_eci_values,
             seed=seed,
         )
+        return _annotate_eci_coverage(res_pymc, model_names, m_idx)
 
     if backend not in ("auto", "laplace"):
         raise ValueError(f"Unknown ECI IRT backend: '{backend}'")
 
-    return _fit_irt_scipy_laplace(
+    res = _fit_irt_scipy_laplace(
         model_names=model_names,
         bench_names=bench_names,
         m_idx=m_idx,
@@ -642,6 +646,25 @@ def fit_eci_irt(
         seed=seed,
         n_posterior_draws=n_posterior_draws,
     )
+    return _annotate_eci_coverage(res, model_names, m_idx)
+
+
+def _annotate_eci_coverage(res: ECIIRTResult, model_names: Sequence[str], m_idx: Any) -> ECIIRTResult:
+    """Enforce Epoch AI §8.5 rule: official general ECI requires >= 4 eligible benchmarks per model."""
+    counts = {i: 0 for i in range(len(model_names))}
+    for mi in list(m_idx):
+        counts[int(mi)] = counts.get(int(mi), 0) + 1
+    min_b = min(counts.values()) if counts else 0
+    warns: list[str] = []
+    label: Literal["official_eci", "custom_composite"] = "official_eci"
+    if len(res.benchmarks) < 4 or min_b < 4:
+        label = "custom_composite"
+        low = [model_names[i] for i, c in counts.items() if c < 4]
+        warns.append(
+            f"Fewer than 4 eligible benchmarks (total={len(res.benchmarks)}, min_per_model={min_b}, under={low[:5]}); "
+            "labeled 'custom_composite' rather than official general ECI (Manuscript v2.0 §8.5)."
+        )
+    return res.model_copy(update={"coverage_label": label, "min_benchmarks_per_model": min_b, "coverage_warnings": tuple(warns)})
 
 
 __all__ = [

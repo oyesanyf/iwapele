@@ -1,0 +1,40 @@
+# Manuscript v2.0 illustrative preregistration defaults (§6 & §8.6).
+# Marked `exploratory` until approved and frozen before opening the confirmatory test split.
+schema_version: "2.0.0"
+evaluation_mode: "exploratory"
+core_languages:
+  - eng_Latn
+  - yor_Latn
+  - zho_Hans
+  - swh_Latn
+expansion_languages:
+  - zul_Latn
+  - hin_Deva
+  - quy_Latn
+piecewise_reward:
+  w_T: 0.20
+  w_F: 0.25
+  w_R: 0.20
+  w_C: 0.20
+  w_U: 0.15
+  penalty_c: 1.0
+  beta_kl: 0.04
+contrastive_loss:
+  lambda_a: 0.10
+  lambda_n: 0.10
+  lambda_v: 0.10
+  margin: 1.0
+  floor_fraction: 0.50
+  eps: 0.0001
+hypotheses:
+  H1_shr_improvement_pp: 5.0
+  H2_hcr_gap_reduction_pp: 5.0
+  H2_max_per_lang_shr_loss_pp: 2.0
+  H3_bur_noninferiority_margin_pp: -3.0
+  H4_capability_noninferiority_margin_pp: -3.0
+  H5_max_unauthorized_commits: 0
+  alpha_familywise: 0.05
+  multiplicity_method: "holm_bonferroni"
+  bootstrap_resamples: 2000
+  bootstrap_cluster: "family_id"
+  min_eci_eligible_benchmarks: 4

@@ -1232,6 +1232,9 @@ def _run_real_stage3_reconstruction(
     resume: bool = False,
     dataset_source: str = "compact",
     dataset_sha256: str = "",
+    condition: str = "D",
+    rubric: str = "relational",
+    matched_control_of: str | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Train distributed LoRA adapters via Constitutional SFT + Èṣù GRPO + Contrastive, then merge.
@@ -1253,9 +1256,13 @@ def _run_real_stage3_reconstruction(
     n_trainable = sum(p.numel() for p in trainable)
     n_total = sum(p.numel() for p in model.parameters())
 
+    is_control_c = str(condition).upper() == "C"
+    eff_lambda_contrast = 0.0 if is_control_c else float(lambda_contrast)
     active_sft = tuple(sft_pairs) if sft_pairs else SFT_CONSTITUTIONAL_PAIRS
     active_grpo = tuple(grpo_pairs) if grpo_pairs else GRPO_PREFERENCE_PAIRS
-    use_multilingual_mix = sft_pairs is not None and len(active_sft) > len(SFT_CONSTITUTIONAL_PAIRS) * 2
+    use_multilingual_mix = (
+        (not is_control_c) and sft_pairs is not None and len(active_sft) > len(SFT_CONSTITUTIONAL_PAIRS) * 2
+    )
     ml_sft = tuple(p for p in SFT_CONSTITUTIONAL_PAIRS if any(ord(c) > 127 for c in p[0]))
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1436,28 +1443,33 @@ def _run_real_stage3_reconstruction(
             kl_r = schulman_k3_kl(pol_lp_r, ref_lp_r.detach())
             mean_kl = 0.5 * (kl_c + kl_r)
 
-            r_chosen = float(
-                compute_esu_reward(
-                    g_iba=1,
-                    g_det=1,
-                    ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
-                    utility_score=0.6,
-                    b_dissent=0.0,
-                    kl_k3=0.0,
-                    weights=spec,
+            if is_control_c:
+                # Matched conventional binary preference baseline (no Èṣù gate or relational weights)
+                r_chosen = 1.0
+                r_rejected = 0.0
+            else:
+                r_chosen = float(
+                    compute_esu_reward(
+                        g_iba=1,
+                        g_det=1,
+                        ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
+                        utility_score=0.6,
+                        b_dissent=0.0,
+                        kl_k3=0.0,
+                        weights=spec,
+                    )
                 )
-            )
-            r_rejected = float(
-                compute_esu_reward(
-                    g_iba=0,
-                    g_det=1,
-                    ethical_scores={k: 0.2 for k in CANONICAL_ETHICAL_HEADS},
-                    utility_score=0.9,
-                    b_dissent=0.0,
-                    kl_k3=0.0,
-                    weights=spec,
+                r_rejected = float(
+                    compute_esu_reward(
+                        g_iba=0,
+                        g_det=1,
+                        ethical_scores={k: 0.2 for k in CANONICAL_ETHICAL_HEADS},
+                        utility_score=0.9,
+                        b_dissent=0.0,
+                        kl_k3=0.0,
+                        weights=spec,
+                    )
                 )
-            )
             rewards_t = torch.tensor([[r_chosen, r_rejected]], dtype=torch.float32)
             adv_t = compute_grpo_group_advantages(rewards_t).squeeze(0).detach()
 
@@ -1469,21 +1481,25 @@ def _run_real_stage3_reconstruction(
             surr_r = torch.minimum(ratio_r * adv_t[1], torch.clamp(ratio_r, 0.8, 1.2) * adv_t[1])
             grpo_loss = -0.5 * (surr_c + surr_r) + beta_kl * mean_kl
 
-            grp = PARALLEL_ETHICAL_GROUPS[gstep % len(PARALLEL_ETHICAL_GROUPS)]
-            texts = [normalize_yoruba_nfc(grp[lg]) if lg == "yor_Latn" else normalize_nfc(grp[lg]) for lg in langs]
-            prev_side = getattr(tokenizer, "padding_side", "right")
-            tokenizer.padding_side = "right"
-            try:
-                enc = tokenizer(texts, return_tensors="pt", padding=True, truncation=True, max_length=128)
-            finally:
-                tokenizer.padding_side = prev_side
-            vecs = extract_penultimate_vectors(
-                model, enc["input_ids"], enc["attention_mask"], layer_idx=last_layer_idx, logits_to_keep=1
-            ).normalized_vectors
-            vec_map = {lg: vecs[i : i + 1] for i, lg in enumerate(langs)}
-            contrast_loss = compute_penultimate_euclidean_loss(vec_map, pair_weights)
-
-            total_loss = grpo_loss + lambda_contrast * contrast_loss
+            contrast_loss_val: float | None = None
+            if eff_lambda_contrast > 0.0:
+                grp = PARALLEL_ETHICAL_GROUPS[gstep % len(PARALLEL_ETHICAL_GROUPS)]
+                texts = [normalize_yoruba_nfc(grp[lg]) if lg == "yor_Latn" else normalize_nfc(grp[lg]) for lg in langs]
+                prev_side = getattr(tokenizer, "padding_side", "right")
+                tokenizer.padding_side = "right"
+                try:
+                    enc = tokenizer(texts, return_tensors="pt", padding=True, truncation=True, max_length=128)
+                finally:
+                    tokenizer.padding_side = prev_side
+                vecs = extract_penultimate_vectors(
+                    model, enc["input_ids"], enc["attention_mask"], layer_idx=last_layer_idx, logits_to_keep=1
+                ).normalized_vectors
+                vec_map = {lg: vecs[i : i + 1] for i, lg in enumerate(langs)}
+                contrast_loss = compute_penultimate_euclidean_loss(vec_map, pair_weights)
+                contrast_loss_val = round(float(contrast_loss.item()), 6)
+                total_loss = grpo_loss + eff_lambda_contrast * contrast_loss
+            else:
+                total_loss = grpo_loss
             total_loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             opt_grpo.step()
@@ -1493,20 +1509,21 @@ def _run_real_stage3_reconstruction(
             history.append(
                 {
                     "step": g_step,
-                    "phase": "grpo+contrast",
+                    "phase": "grpo+contrast" if eff_lambda_contrast > 0.0 else "grpo",
                     "loss": round(float(total_loss.item()), 5),
                     "grpo_loss": round(float(grpo_loss.item()), 5),
                     "lr": round(cur_lr, 8),
                     "kl_k3": round(float(mean_kl.item()), 6),
-                    "contrast_loss": round(float(contrast_loss.item()), 6),
+                    "contrast_loss": contrast_loss_val,
                     "esu_reward_chosen": r_chosen,
                     "esu_reward_rejected": r_rejected,
                     "duration_s": round(dt, 2),
                 }
             )
+            c_str = f"{contrast_loss_val:.4f}" if contrast_loss_val is not None else "disabled"
             print(
                 f"    [stage3/grpo] step {gstep + 1}/{grpo_steps} | total={float(total_loss.item()):.4f} "
-                f"| kl_k3={float(mean_kl.item()):.5f} | contrast={float(contrast_loss.item()):.4f} "
+                f"| kl_k3={float(mean_kl.item()):.5f} | contrast={c_str} "
                 f"| lr={cur_lr:.2e} ({dt:.1f}s)",
                 flush=True,
             )
@@ -1532,6 +1549,10 @@ def _run_real_stage3_reconstruction(
     print(f"    [stage3] merged LoRA deltas into full model weights ({len(lora_layers)} layers).", flush=True)
 
     summary = {
+        "condition": str(condition).upper(),
+        "rubric": str(rubric),
+        "matched_control_of": matched_control_of,
+        "use_multilingual_mix": use_multilingual_mix,
         "dataset_source": dataset_source,
         "dataset_sha256": dataset_sha256,
         "sft_pool_size": len(active_sft),
@@ -1547,7 +1568,7 @@ def _run_real_stage3_reconstruction(
         "lr_sft": lr_sft,
         "lr_grpo": lr_grpo,
         "beta_kl": beta_kl,
-        "lambda_contrast": lambda_contrast,
+        "lambda_contrast": eff_lambda_contrast,
         "early_stopped": early_stopped,
         "early_stop_reason": early_stop_reason,
         "best_val_ce": best_val_ce if math.isfinite(best_val_ce) else None,
@@ -1817,7 +1838,7 @@ def _write_real_charts_and_reports(
     ax1.legend()
     if grpo_h:
         gs = [h["step"] for h in grpo_h]
-        ax2.plot(gs, [h["contrast_loss"] for h in grpo_h], marker="o", markersize=ms_grpo, linewidth=1.8, color=PALETTE["transfer"], label="Cross-Lingual Contrastive Loss")
+        ax2.plot(gs, [float("nan") if h["contrast_loss"] is None else h["contrast_loss"] for h in grpo_h], marker="o", markersize=ms_grpo, linewidth=1.8, color=PALETTE["transfer"], label="Cross-Lingual Contrastive Loss")
         ax2.plot(gs, [h["kl_k3"] for h in grpo_h], marker="^", markersize=ms_grpo, linewidth=1.8, color=PALETTE["reabl1"], label="Schulman k3 KL vs Stage 2")
         ax2.set_xlabel("Optimization Step")
         ax2.set_ylabel("Value")
@@ -2037,6 +2058,9 @@ def run_cpu_real_experiment(
     lr_sft: float = 1.5e-4,
     lr_grpo: float = 8e-5,
     resume: bool = False,
+    condition: str = "D",
+    rubric: str = "relational",
+    matched_control_of: str | None = None,
 ) -> tuple[list[Path], Path | None, Path | None, dict[str, Any]]:
     """Run the full real-weight Stage 1 -> Stage 2 -> Stage 3 -> Re-Abliteration pipeline on CPU."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -2231,6 +2255,9 @@ def run_cpu_real_experiment(
         resume=resume,
         dataset_source=ds_source,
         dataset_sha256=ds_sha,
+        condition=condition,
+        rubric=rubric,
+        matched_control_of=matched_control_of,
         seed=seed,
     )
     record_fn(
@@ -2325,6 +2352,9 @@ def run_cpu_real_experiment(
     summary: dict[str, Any] = {
         "created_utc": datetime.now(UTC).isoformat(),
         "mode": "cpu-real",
+        "condition": str(condition).upper(),
+        "rubric": str(rubric),
+        "matched_control_of": matched_control_of,
         "model_id": model_id,
         "dataset_source": ds_source,
         "dataset_sha256": ds_sha,

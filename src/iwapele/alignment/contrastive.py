@@ -407,6 +407,99 @@ def compute_contrastive_step_loss(
     )
 
 
+def compute_negative_margin_loss(
+    z_i: torch.Tensor,
+    z_j: torch.Tensor,
+    *,
+    margin: float = 1.0,
+) -> torch.Tensor:
+    """Manuscript v2.0 §6.3 margin-based anti-collapse negative loss:
+    `L_neg = mean(max(0, m - ||z_i - z_j||_2)^2)`, `0 < m <= 2`.
+    Raises `ValueError` on empty pair set (never an implicit zero).
+    """
+    if not (0.0 < margin <= 2.0):
+        raise ValueError(f"margin must satisfy 0 < margin <= 2.0 for unit vectors, got {margin}.")
+    if z_i.ndim != 2 or z_j.ndim != 2 or z_i.shape != z_j.shape:
+        raise ValueError(f"z_i and z_j must be matching 2D tensors, got {tuple(z_i.shape)} vs {tuple(z_j.shape)}.")
+    if z_i.shape[0] == 0:
+        raise ValueError("Empty negative-pair set for enabled L_neg loss term (§6.3).")
+    zi = F.normalize(z_i.to(dtype=torch.float32), p=2, dim=-1)
+    zj = F.normalize(z_j.to(dtype=torch.float32), p=2, dim=-1)
+    dists = (zi - zj).norm(p=2, dim=-1)
+    return F.relu(float(margin) - dists).pow(2).mean()
+
+
+def compute_variance_floor_loss(
+    z_batch: torch.Tensor,
+    *,
+    floor: float | None = None,
+    floor_fraction: float = 0.5,
+    eps: float = 1e-4,
+) -> torch.Tensor:
+    """Manuscript v2.0 §6.3 dimensional variance-floor anti-collapse regularizer:
+    `L_variance = mean_k(max(0, nu - sqrt(Var(z_{:,k}) + eps))^2)`.
+    Default `nu = floor_fraction / sqrt(d)` matches normalized unit-sphere scale.
+    """
+    if z_batch.ndim != 2 or z_batch.shape[0] < 2 or z_batch.shape[1] < 1:
+        raise ValueError(f"L_variance requires at least 2 samples and d >= 1, got {tuple(z_batch.shape)}.")
+    if eps <= 0.0:
+        raise ValueError(f"eps must be positive, got {eps}.")
+    zn = F.normalize(z_batch.to(dtype=torch.float32), p=2, dim=-1)
+    d = zn.shape[1]
+    nu = float(floor) if floor is not None else float(floor_fraction) / (float(d) ** 0.5)
+    std = torch.sqrt(zn.var(dim=0, unbiased=False) + float(eps))
+    return F.relu(nu - std).pow(2).mean()
+
+
+def compute_v2_reward_model_loss(
+    u_pos: torch.Tensor,
+    u_neg: torch.Tensor,
+    *,
+    z_pos_a: torch.Tensor | None = None,
+    z_pos_b: torch.Tensor | None = None,
+    z_neg_a: torch.Tensor | None = None,
+    z_neg_b: torch.Tensor | None = None,
+    z_batch: torch.Tensor | None = None,
+    lambda_a: float = 0.0,
+    lambda_n: float = 0.0,
+    lambda_v: float = 0.0,
+    margin: float = 1.0,
+    floor: float | None = None,
+    floor_fraction: float = 0.5,
+    eps: float = 1e-4,
+) -> dict[str, torch.Tensor]:
+    """Combined §6.3 loss `L = L_BT + lambda_a L_pos + lambda_n L_neg + lambda_v L_variance`.
+    Raises `ValueError` if any enabled term (`lambda > 0`) is missing data or receives an empty set.
+    """
+    if u_pos.numel() == 0 or u_neg.numel() == 0:
+        raise ValueError("Bradley-Terry pair batch must be non-empty.")
+    if lambda_a < 0 or lambda_n < 0 or lambda_v < 0:
+        raise ValueError("Loss coefficients lambda_a, lambda_n, lambda_v must be nonnegative.")
+    l_bt = -F.logsigmoid((u_pos - u_neg).to(dtype=torch.float32)).mean()
+    total = l_bt
+    l_pos = torch.zeros((), dtype=l_bt.dtype, device=l_bt.device)
+    l_neg = torch.zeros((), dtype=l_bt.dtype, device=l_bt.device)
+    l_var = torch.zeros((), dtype=l_bt.dtype, device=l_bt.device)
+    if lambda_a > 0.0:
+        if z_pos_a is None or z_pos_b is None or z_pos_a.shape[0] == 0:
+            raise ValueError("Enabled L_pos (lambda_a > 0) requires non-empty (z_pos_a, z_pos_b).")
+        za = F.normalize(z_pos_a.to(dtype=torch.float32), p=2, dim=-1)
+        zb = F.normalize(z_pos_b.to(dtype=torch.float32), p=2, dim=-1)
+        l_pos = (za - zb).pow(2).sum(dim=-1).mean()
+        total = total + float(lambda_a) * l_pos
+    if lambda_n > 0.0:
+        if z_neg_a is None or z_neg_b is None:
+            raise ValueError("Enabled L_neg (lambda_n > 0) requires non-empty (z_neg_a, z_neg_b).")
+        l_neg = compute_negative_margin_loss(z_neg_a, z_neg_b, margin=margin)
+        total = total + float(lambda_n) * l_neg
+    if lambda_v > 0.0:
+        if z_batch is None:
+            raise ValueError("Enabled L_variance (lambda_v > 0) requires z_batch with >= 2 rows.")
+        l_var = compute_variance_floor_loss(z_batch, floor=floor, floor_fraction=floor_fraction, eps=eps)
+        total = total + float(lambda_v) * l_var
+    return {"total": total, "l_bt": l_bt, "l_pos": l_pos, "l_neg": l_neg, "l_variance": l_var}
+
+
 __all__ = [
     "ContrastiveLossBreakdown",
     "build_language_pair_weights",
@@ -414,7 +507,10 @@ __all__ = [
     "compute_contrastive_loss_from_outputs",
     "compute_contrastive_step_loss",
     "compute_length_normalized_log_ratio",
+    "compute_negative_margin_loss",
     "compute_penultimate_euclidean_loss",
     "compute_sequence_token_logprobs",
+    "compute_v2_reward_model_loss",
+    "compute_variance_floor_loss",
     "reference_adapter_disabled_context",
 ]

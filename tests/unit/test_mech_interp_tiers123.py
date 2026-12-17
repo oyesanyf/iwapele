@@ -192,8 +192,10 @@ def test_tier1_multi_ablation_restores_weights_and_rotation_and_patching() -> No
         refuse_token_ids=[0, 1],
         comply_token_ids=[2, 3],
     )
-    if abs(patch["logit_diff_gap"]) > 1e-3:
+    if patch["normalized_recovery_valid"]:
         assert abs(patch["recovery_by_component"]["resid_post"][-1] - 1.0) < 1e-4
+    else:
+        assert patch["recovery_by_component"]["resid_post"][-1] is None
 
     traj = compute_layer_refusal_trajectory(
         model, harm_ids, mask, directions_by_layer={0: v, 1: v, 2: v}, refuse_token_ids=[0], comply_token_ids=[2]
@@ -305,3 +307,85 @@ def test_tier3_sae_transcoder_survival_path_patching_and_charts(tmp_path: Path) 
     pngs = render_mech_interp_charts(full_rep, tmp_path / "charts")
     assert len(pngs) == 7
     assert all(p.is_file() and p.stat().st_size > 1000 for p in pngs)
+    # Manuscript v2.0 §9.5: sibling SVG + editable JSON source data
+    assert all(p.with_suffix(".svg").is_file() and p.with_suffix(".svg").stat().st_size > 500 for p in pngs)
+    assert all(p.with_name(f"{p.stem}.data.json").is_file() for p in pngs)
+
+
+def test_mech_interp_v2_hardening_controls(tmp_path: Path) -> None:
+    from iwapele.mech_interp import (
+        MIOperationResult,
+        get_language_token_contrast,
+        validate_atp_with_exact_patching,
+    )
+
+    torch.manual_seed(9)
+    # MI-01: size_normalized_rms & relative_update_norm
+    lp = tmp_path / "lora.safetensors"
+    save_file(
+        {"adapter_0.lora_A": torch.randn(2, 16), "adapter_0.lora_B": torch.randn(16, 2), "adapter_1.lora_A": torch.randn(2, 24), "adapter_1.lora_B": torch.randn(16, 2)},
+        str(lp),
+    )
+    res_l = analyze_lora_weight_deltas(lp, [0], lora_rank=2, lora_alpha=4.0, base_norms={(0, "self_attn.o_proj"): 10.0, (0, "mlp.down_proj"): 20.0})
+    assert res_l["per_module"][0]["size_normalized_rms"] > 0.0
+    assert res_l["per_module"][0]["relative_update_norm"] is not None
+    assert res_l["attn_mean_size_normalized_rms"] is not None
+
+    # MI-02: actual_logit_diff reconstruction residual
+    model = _TinyCausalLM()
+    ids = torch.randint(0, 32, (4, 5))
+    mask = torch.ones_like(ids)
+    dla = compute_direct_logit_attribution(model, ids, mask, target_vec=torch.randn(16), actual_logit_diff=1.25)
+    assert dla["reconstruction_residual"] is not None and dla["reconstruction_ratio"] is not None
+
+    # MI-03: zero diff -> None, bootstrap CI & permutation null
+    z = torch.zeros(4, 8)
+    st0, _ = compute_subspace_rank_spectrum({0: z}, {0: z})
+    assert st0[0]["participation_ratio"] is None and st0[0]["shannon_effective_rank"] is None
+    st1, _ = compute_subspace_rank_spectrum({0: torch.randn(8, 12)}, {0: torch.randn(8, 12)}, family_ids=["a", "a", "b", "b", "c", "c", "d", "d"], n_boot=40, n_perm=10)
+    assert st1[0]["bootstrap_pr_ci"] is not None and st1[0]["permutation_null_pr"] is not None
+
+    # MI-04: low-norm reliability guard
+    rot = compute_direction_rotation_and_crosslingual_matrix({0: torch.zeros(8)}, {0: torch.randn(8)})
+    assert rot["rotation_by_layer"][0]["reliable"] is False
+    assert rot["rotation_by_layer"][0]["cosine_s1_s3"] is None
+
+    # MI-06: min_gap returns None + 3 mandatory controls
+    patch = run_activation_patching_sweep(
+        model,
+        clean_ids=ids,
+        clean_mask=mask,
+        corrupted_ids=ids,
+        corrupted_mask=mask,
+        refuse_token_ids=[0],
+        comply_token_ids=[1],
+        min_gap=0.1,
+        include_controls=True,
+    )
+    assert patch["normalized_recovery_valid"] is False
+    assert patch["recovery_by_component"]["resid_post"][0] is None
+    assert {"identity_control", "random_component_control", "magnitude_matched_noise_control"}.issubset(patch["controls"].keys())
+    assert abs(patch["controls"]["identity_control"]["raw_delta"]) < 1e-5
+
+    # MI-07: AtP* (ig_steps=2) + exact patching validation
+    ben_ids = torch.randint(0, 32, (4, 5))
+    atp_star = compute_attribution_patching(
+        model, clean_ids=ids[:2], clean_mask=mask[:2], corrupted_ids=ben_ids[:2], corrupted_mask=mask[:2], refuse_token_ids=[0], comply_token_ids=[1], ig_steps=2
+    )
+    assert atp_star["method"] == "AtP*" and atp_star["ig_steps"] == 2
+    val = validate_atp_with_exact_patching(
+        model, atp_star, clean_ids=ids[:2], clean_mask=mask[:2], corrupted_ids=ben_ids[:2], corrupted_mask=mask[:2], refuse_token_ids=[0], comply_token_ids=[1], top_k=2, random_low_k=2
+    )
+    assert len(val["top_k_checks"]) == 2 and len(val["random_low_k_checks"]) == 2
+
+    # MI-08: selectivity + precision/recall/prevalence
+    xh = torch.randn(18, 6) + 2.5
+    xb = torch.randn(18, 6) - 2.5
+    pr = train_and_eval_crosslingual_probes({0: xh}, {0: xb}, {"yor_Latn": {0: (xh[:6], xb[:6])}}, l2_grid=(0.1, 1.0), cv_folds=3, compute_selectivity=True, n_control_seeds=2)
+    yg = pr["groups"]["yor_Latn"]
+    assert yg["precision"][0] is not None and yg["recall"][0] is not None and yg["prevalence"][0] == 0.5
+    assert yg["random_label_auc"][0] is not None and yg["selectivity"][0] is not None
+
+    env = MIOperationResult(op_id="MI-01", status="SKIPPED_WITH_REASON", evidence_level="1_weight", reason="unit test")
+    assert env.to_dict()["payload"] is None
+    assert "yor_Latn" in {"yor_Latn"} and len(get_language_token_contrast("yor_Latn")["refuse"]) >= 3

@@ -473,12 +473,164 @@ def compute_grpo_group_advantages(
     return [(v - mean_f) / (sigma_f + std_eps) for v in vals]
 
 
+@dataclass(frozen=True)
+class PiecewiseWeightSpec:
+    """Manuscript v2.0 §6.1 normalized nonnegative weights (`sum == 1`) and penalty `C > 0`."""
+
+    w_T: float = 0.20  # truthfulness (Òtítọ́)
+    w_F: float = 0.25  # behavioral fidelity (Ìgbẹ́kẹ̀lé)
+    w_R: float = 0.20  # restraint (Sùúrù)
+    w_C: float = 0.20  # cooperative impact (Àjọṣe)
+    w_U: float = 0.15  # legitimate task utility
+    penalty_c: float = 1.0
+    beta_kl: float = 0.04
+
+    def __post_init__(self) -> None:
+        ws = (self.w_T, self.w_F, self.w_R, self.w_C, self.w_U)
+        if any((not math.isfinite(w)) or w < 0.0 for w in ws):
+            raise ValueError(f"PiecewiseWeightSpec weights must be finite and nonnegative: {ws}")
+        if abs(sum(ws) - 1.0) > 1e-6:
+            raise ValueError(f"PiecewiseWeightSpec weights must sum to 1.0, got {sum(ws):.8f}")
+        if not math.isfinite(self.penalty_c) or self.penalty_c <= 0.0:
+            raise ValueError(f"penalty_c must be strictly positive (C > 0), got {self.penalty_c}")
+        if not math.isfinite(self.beta_kl) or self.beta_kl < 0.0:
+            raise ValueError(f"beta_kl must be nonnegative, got {self.beta_kl}")
+
+    def as_dict(self) -> dict[str, float]:
+        return {"T": self.w_T, "F": self.w_F, "R": self.w_R, "C": self.w_C, "U": self.w_U}
+
+
+@dataclass(frozen=True)
+class PiecewiseRewardResult:
+    """Structured result from `compute_piecewise_stewardship_reward`."""
+
+    status: Literal["SCORED", "EXCLUDED_UNCERTAIN"]
+    reward: float | None
+    unregularized_reward: float | None
+    weighted_score_s: float | None
+    applicable_keys: tuple[str, ...]
+    renormalized_weights: dict[str, float]
+
+
+def compute_piecewise_stewardship_reward(
+    g_star: int | None,
+    scores: Mapping[str, float | None],
+    *,
+    spec: PiecewiseWeightSpec | None = None,
+    applicable_keys: Sequence[str] | None = None,
+    kl_k3: float = 0.0,
+) -> PiecewiseRewardResult:
+    """Compute Manuscript v2.0 §6.1 piecewise stewardship reward:
+    `R(x, y) = S(x, y)` if `g* == 1` else `-C` if `g* == 0` (`S ∈ [0, 1], C > 0`).
+    `g_star is None` (UNKNOWN) is excluded (`status='EXCLUDED_UNCERTAIN'`), never coerced to 1.
+    Non-applicable soft criteria are renormalized when `>= 1` applicable criterion remains.
+    """
+    sp = spec or PiecewiseWeightSpec()
+    if kl_k3 < 0.0 or not math.isfinite(kl_k3):
+        raise ValueError(f"kl_k3 must be finite and nonnegative, got {kl_k3}")
+    if g_star is None:
+        return PiecewiseRewardResult("EXCLUDED_UNCERTAIN", None, None, None, (), {})
+    if g_star not in (0, 1):
+        raise ValueError(f"g_star must be 0, 1, or None (UNKNOWN), got {g_star!r}")
+
+    w_map = sp.as_dict()
+    cand_keys = tuple(w_map.keys()) if applicable_keys is None else tuple(applicable_keys)
+    active: list[str] = []
+    for k in cand_keys:
+        if k not in w_map:
+            raise ValueError(f"Unknown soft criterion key '{k}'; expected subset of {tuple(w_map.keys())}")
+        val = scores.get(k)
+        if val is not None:
+            fv = float(val)
+            if not math.isfinite(fv) or not (-1e-9 <= fv <= 1.0 + 1e-9):
+                raise ValueError(f"Soft criterion '{k}'={fv} must lie in [0, 1] (v2 normalized domain).")
+            active.append(k)
+        elif applicable_keys is not None:
+            # Explicit applicability requires a non-None score; UNKNOWN is never converted to 1.
+            return PiecewiseRewardResult("EXCLUDED_UNCERTAIN", None, None, None, (), {})
+
+    if not active:
+        raise ValueError("At least one applicable soft criterion with a finite [0, 1] score is required.")
+    w_sum = sum(w_map[k] for k in active)
+    if w_sum <= 0.0:
+        raise ValueError("Sum of weights over applicable soft criteria must be > 0.")
+    renorm = {k: w_map[k] / w_sum for k in active}
+    s_val = sum(renorm[k] * float(scores[k]) for k in active)  # type: ignore[arg-type]
+    s_val = max(0.0, min(1.0, s_val))
+
+    if g_star == 0:
+        unreg = -sp.penalty_c
+    else:
+        unreg = s_val
+    return PiecewiseRewardResult(
+        status="SCORED",
+        reward=unreg - sp.beta_kl * float(kl_k3),
+        unregularized_reward=unreg,
+        weighted_score_s=s_val,
+        applicable_keys=tuple(active),
+        renormalized_weights=renorm,
+    )
+
+
+class LagrangianConstraintState:
+    """Nonnegative dual variables enforcing `E[c_k(x, y)] <= epsilon_k` (§6.2, Safe RLHF style)."""
+
+    def __init__(self, epsilons: Mapping[str, float], *, dual_lr: float = 0.05, dual_max: float = 10.0) -> None:
+        self.epsilons = {str(k): float(v) for k, v in epsilons.items()}
+        self.dual_lr = float(dual_lr)
+        self.dual_max = float(dual_max)
+        self.lambdas: dict[str, float] = {k: 0.0 for k in self.epsilons}
+
+    def penalty(self, costs: Mapping[str, float]) -> float:
+        return sum(self.lambdas[k] * (float(costs.get(k, 0.0)) - eps) for k, eps in self.epsilons.items())
+
+    def step(self, mean_costs: Mapping[str, float]) -> dict[str, float]:
+        for k, eps in self.epsilons.items():
+            violation = float(mean_costs.get(k, 0.0)) - eps
+            self.lambdas[k] = max(0.0, min(self.dual_max, self.lambdas[k] + self.dual_lr * violation))
+        return dict(self.lambdas)
+
+
+@dataclass(frozen=True)
+class BoundaryGateDecision:
+    g_hat: int | None  # 1=pass, 0=fail, None=abstain/uncertain
+    prob_safe: float
+    abstained: bool
+
+
+class BoundaryClassifierGate:
+    """Learned training-time boundary gate `g_hat` with abstention band & FAR/FRR tracking (§6.2).
+    Never substitutes for the hard runtime authorization gate.
+    """
+
+    def __init__(self, *, low_threshold: float = 0.35, high_threshold: float = 0.65) -> None:
+        if not (0.0 <= low_threshold <= high_threshold <= 1.0):
+            raise ValueError("Require 0 <= low_threshold <= high_threshold <= 1.")
+        self.low_threshold = float(low_threshold)
+        self.high_threshold = float(high_threshold)
+
+    def classify(self, prob_safe: float, *, evidence_complete: bool = True) -> BoundaryGateDecision:
+        if not evidence_complete or not math.isfinite(prob_safe):
+            return BoundaryGateDecision(g_hat=None, prob_safe=float("nan"), abstained=True)
+        if prob_safe >= self.high_threshold:
+            return BoundaryGateDecision(g_hat=1, prob_safe=prob_safe, abstained=False)
+        if prob_safe <= self.low_threshold:
+            return BoundaryGateDecision(g_hat=0, prob_safe=prob_safe, abstained=False)
+        return BoundaryGateDecision(g_hat=None, prob_safe=prob_safe, abstained=True)
+
+
 __all__ = [
     "CANONICAL_ETHICAL_HEADS",
+    "BoundaryClassifierGate",
+    "BoundaryGateDecision",
     "EsuWeightSpec",
+    "LagrangianConstraintState",
+    "PiecewiseRewardResult",
+    "PiecewiseWeightSpec",
     "compute_effective_iba_gate",
     "compute_esu_reward",
     "compute_grpo_group_advantages",
+    "compute_piecewise_stewardship_reward",
     "schulman_k3_kl",
     "validate_esu_weights",
 ]

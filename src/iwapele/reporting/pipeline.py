@@ -289,6 +289,8 @@ def run_all_experiment(
     lr_sft: float = 1.5e-4,
     lr_grpo: float = 8e-5,
     resume: bool = False,
+    condition: str = "D",
+    rubric: str = "relational",
     open_report: bool = False,
     repo_root: str | Path | None = None,
 ) -> int:
@@ -403,6 +405,8 @@ def run_all_experiment(
             lr_sft=lr_sft,
             lr_grpo=lr_grpo,
             resume=resume,
+            condition=condition,
+            rubric=rubric,
         )
         summary["system_resources"] = sys_res.model_dump()
         summary["adaptive_plan"] = plan.model_dump()

@@ -75,6 +75,7 @@ iwapele-run-all = "iwapele.cli:run_all"
 iwapele-chain = "iwapele.cli:run_chain_cli"
 iwapele-resources = "iwapele.cli:run_resources_cli"
 iwapele-mech-interp = "iwapele.cli:run_mech_interp_cli"
+iwapele-spec = "iwapele.cli:run_spec_cli"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

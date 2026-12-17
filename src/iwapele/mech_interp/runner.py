@@ -18,6 +18,11 @@ from iwapele.abliteration.forensics import (
 )
 from iwapele.abliteration.orthogonalize import compute_difference_in_means
 from iwapele.mech_interp.charts import render_mech_interp_charts
+from iwapele.mech_interp.contracts import (
+    LANGUAGE_TOKEN_CONTRASTS,
+    MIOperationResult,
+    get_language_token_contrast,
+)
 from iwapele.mech_interp.tier1_diagnostics import (
     _resolve_refusal_target_vec,
     analyze_lora_weight_deltas,
@@ -39,6 +44,7 @@ from iwapele.mech_interp.tier3_circuits_sae import (
     train_sparse_autoencoder,
 )
 from iwapele.models.gemma4_adapter import resolve_text_layers
+from iwapele.registry.experiment_registry import verify_run_directory, verify_weight_file_safe
 from iwapele.reproducibility import atomic_write_json, seed_everything
 
 
@@ -80,12 +86,55 @@ def _tokenize_chat(tokenizer: Any, prompts: Sequence[str], max_length: int, devi
     return enc["input_ids"].to(device), enc["attention_mask"].to(device)
 
 
-def run_lora_static_only(run_dir: str | Path) -> dict[str, Any]:
+def _rss_mb() -> float | None:
+    try:
+        import psutil
+
+        return round(float(psutil.Process().memory_info().rss) / (1024.0 * 1024.0), 1)
+    except Exception:
+        return None
+
+
+def _default_skipped_ops(tiers_run: Sequence[int]) -> dict[str, dict[str, Any]]:
+    meta = [
+        ("MI-01", "1_weight", 1),
+        ("MI-02", "3_attribution", 1),
+        ("MI-03", "2_representational", 1),
+        ("MI-04", "2_representational", 1),
+        ("MI-05", "2_representational", 1),
+        ("MI-06", "4_interventional", 1),
+        ("MI-07", "3_attribution", 2),
+        ("MI-08", "2_representational", 2),
+        ("MI-T3-SAE", "2_representational", 3),
+        ("MI-T3-PATH", "4_interventional", 3),
+    ]
+    out: dict[str, dict[str, Any]] = {}
+    for op_id, level, req_tier in meta:
+        if req_tier not in tiers_run:
+            out[op_id] = MIOperationResult(
+                op_id=op_id,
+                status="SKIPPED_WITH_REASON",
+                evidence_level=level,  # type: ignore[arg-type]
+                reason=f"Tier {req_tier} not requested (tiers_run={list(tiers_run)}).",
+            ).to_dict()
+        else:
+            out[op_id] = MIOperationResult(
+                op_id=op_id,
+                status="NOT_AVAILABLE",
+                evidence_level=level,  # type: ignore[arg-type]
+                reason="Pending execution or required artifact absent.",
+            ).to_dict()
+    return out
+
+
+def run_lora_static_only(run_dir: str | Path, *, strict_provenance: bool = False) -> dict[str, Any]:
     """Run Tier 1 LoRA `ΔW` attribution directly from saved safetensors (no base model load)."""
     rdir = Path(run_dir)
+    inv = verify_run_directory(rdir, strict=strict_provenance)
     summary = json.loads((rdir / "run_all_summary.json").read_text(encoding="utf-8"))
     s3_log = json.loads((rdir / "stage3" / "stage3_training_log.json").read_text(encoding="utf-8"))
     lora_path = rdir / "stage3" / "stage3_lora_adapter.safetensors"
+    verify_weight_file_safe(lora_path)
     r_map = _load_saved_refusal_map(rdir)
     lora_info = analyze_lora_weight_deltas(
         lora_path,
@@ -94,12 +143,29 @@ def run_lora_static_only(run_dir: str | Path) -> dict[str, Any]:
         lora_alpha=float(s3_log["lora_alpha"]),
         refusal_vectors=r_map if r_map else None,
     )
+    ops = _default_skipped_ops([])
+    ops["MI-01"] = MIOperationResult(
+        op_id="MI-01",
+        status="SUCCESS",
+        evidence_level="1_weight",
+        payload={
+            "num_adapters_read": lora_info["num_adapters_read"],
+            "attn_energy_share": lora_info["attn_energy_share"],
+            "mlp_energy_share": lora_info["mlp_energy_share"],
+            "attn_mean_size_normalized_rms": lora_info["attn_mean_size_normalized_rms"],
+            "mlp_mean_size_normalized_rms": lora_info["mlp_mean_size_normalized_rms"],
+        },
+        warnings=("Static mode: relative_update_norm is None because base weights were not loaded.",),
+    ).to_dict()
     return {
+        "schema_version": "2.0.0",
         "created_utc": datetime.now(UTC).isoformat(),
         "run_dir": str(rdir.resolve()),
         "model_id": summary["model_id"],
         "mode": "static_lora_only",
         "tiers_run": ["1-static"],
+        "provenance": inv.model_dump(mode="json"),
+        "operations": ops,
         "tier1": {"lora_deltas": lora_info},
     }
 
@@ -114,18 +180,45 @@ def _write_markdown_report(report: dict[str, Any], charts: Sequence[Path], out_d
         f"- **Duration:** `{report.get('duration_seconds', 0.0):.1f}s`",
         "",
     ]
+    prov = report.get("provenance")
+    if isinstance(prov, dict):
+        lines.extend([
+            "## Phase 0 Provenance",
+            "",
+            f"- **Provenance Status:** `{prov.get('provenance_status')}`",
+            f"- **HF Cache Revision:** `{prov.get('hf_cache_revision')}`",
+            f"- **Config SHA-256:** `{prov.get('config_sha256')}`",
+            "",
+        ])
+    ops = report.get("operations")
+    if isinstance(ops, dict) and ops:
+        lines.extend([
+            "## MI-01–MI-08 Operation Status (T20: Explicit Status, No Fabricated Zeros)",
+            "",
+            "| Operation | Status | Evidence Level | Note / Reason |",
+            "|---|---|---|---|",
+        ])
+        for op_id, entry in ops.items():
+            note = entry.get("error") or entry.get("reason") or ("; ".join(entry.get("warnings", [])) or "—")
+            lines.append(f"| `{op_id}` | `{entry.get('status')}` | `{entry.get('evidence_level')}` | {note} |")
+        lines.append("")
+
     t1 = report.get("tier1", {})
     if "lora_deltas" in t1:
         ld = t1["lora_deltas"]
+        mlp_s = f"{ld['mlp_energy_share']:.1%}" if ld.get("mlp_energy_share") is not None else "N/A"
+        attn_s = f"{ld['attn_energy_share']:.1%}" if ld.get("attn_energy_share") is not None else "N/A"
         lines.extend([
             "## Tier 1 — Representation & Causal Intervention Diagnostics",
             "",
             f"- **LoRA `ΔW` Energy Split (`r={ld['lora_rank']}`, `{ld['num_adapters_read']}` adapters):** "
-            f"**MLP `down_proj` = `{ld['mlp_energy_share']:.1%}`** (`||ΔW||_F={ld['mlp_total_frobenius']:.4f}`), "
-            f"**Attn `o_proj` = `{ld['attn_energy_share']:.1%}`** (`||ΔW||_F={ld['attn_total_frobenius']:.4f}`).",
+            f"**MLP `down_proj` = `{mlp_s}`** (`||ΔW||_F={ld['mlp_total_frobenius']:.4f}`), "
+            f"**Attn `o_proj` = `{attn_s}`** (`||ΔW||_F={ld['attn_total_frobenius']:.4f}`).",
         ])
     if "direction_rotation" in t1:
-        lines.append(f"- **Stage 1 vs. Stage 3 Refusal-Vector Rotation:** mean `|cos(r_S1, r_S3)| = {t1['direction_rotation']['mean_abs_cosine_s1_s3']:.4f}`.")
+        mc = t1["direction_rotation"].get("mean_abs_cosine_s1_s3")
+        mc_s = f"{mc:.4f}" if mc is not None else "N/A"
+        lines.append(f"- **Stage 1 vs. Stage 3 Refusal-Vector Rotation:** mean `|cos(r_S1, r_S3)| = {mc_s}`.")
     if "multi_direction_ablation" in t1:
         md = t1["multi_direction_ablation"]
         lines.append(f"- **Multi-Direction Ablation (baseline harm logit diff = `{md['baseline_harm_logit_diff']:+.3f}`):**")
@@ -188,6 +281,8 @@ def run_mech_interp_suite(
     sae_topk: int = 16,
     render_charts: bool = True,
     seed: int = 42,
+    strict_provenance: bool = False,
+    atp_ig_steps: int = 1,
 ) -> dict[str, Any]:
     """Run Tier 1, Tier 2, and/or Tier 3 mechanistic diagnostics on a completed run directory."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -208,6 +303,7 @@ def run_mech_interp_suite(
     rdir = Path(run_dir)
     out_dir = Path(output_dir) if output_dir is not None else (rdir / "mech_interp")
     out_dir.mkdir(parents=True, exist_ok=True)
+    inv = verify_run_directory(rdir, strict=strict_provenance)
 
     summary = json.loads((rdir / "run_all_summary.json").read_text(encoding="utf-8"))
     s2_info = json.loads((rdir / "stage2" / "stage2_real_summary.json").read_text(encoding="utf-8"))
@@ -258,7 +354,9 @@ def run_mech_interp_suite(
             lang_toks[lg] = (hi, hm, bi, bm)
 
     tier_set = set(int(t) for t in tiers)
+    ops = _default_skipped_ops(sorted(tier_set))
     report: dict[str, Any] = {
+        "schema_version": "2.0.0",
         "created_utc": datetime.now(UTC).isoformat(),
         "run_dir": str(rdir.resolve()),
         "model_id": model_id,
@@ -268,6 +366,10 @@ def run_mech_interp_suite(
         "tiers_run": sorted(tier_set),
         "refuse_token_ids": refuse_ids,
         "comply_token_ids": comply_ids,
+        "language_token_contrasts": {k: {"refuse": list(v["refuse"]), "comply": list(v["comply"])} for k, v in LANGUAGE_TOKEN_CONTRASTS.items()},
+        "provenance": inv.model_dump(mode="json"),
+        "preflight_profile": {"rss_mb_after_load": _rss_mb()},
+        "operations": ops,
         "tier1": {},
         "tier2": {},
         "tier3": {},
@@ -290,6 +392,7 @@ def run_mech_interp_suite(
     h_s2: dict[int, torch.Tensor] = {}
     b_s2: dict[int, torch.Tensor] = {}
     if s2_deltas_path.is_file():
+        verify_weight_file_safe(s2_deltas_path)
         print(f"[mech-interp] applying cached Stage 2 deltas ({fixed_window})...", flush=True)
         _load_stage2_layer_deltas(model, fixed_window, s2_deltas_path)
         if 3 in tier_set:
@@ -299,19 +402,37 @@ def run_mech_interp_suite(
 
     # --- Stage 3 (LoRA merged) ---
     if lora_path.is_file():
+        verify_weight_file_safe(lora_path)
         if 1 in tier_set:
             r_saved = _load_saved_refusal_map(rdir) or r_s1
-            report["tier1"]["lora_deltas"] = analyze_lora_weight_deltas(
+            base_norms: dict[tuple[int, str], float] = {}
+            for li in lora_layers:
+                ly = layers[li]
+                op = getattr(getattr(ly, "self_attn", None), "o_proj", None)
+                dp = getattr(getattr(ly, "mlp", None), "down_proj", None)
+                if op is not None and hasattr(op, "weight"):
+                    base_norms[(li, "self_attn.o_proj")] = float(op.weight.detach().to(dtype=torch.float64).norm().item())
+                if dp is not None and hasattr(dp, "weight"):
+                    base_norms[(li, "mlp.down_proj")] = float(dp.weight.detach().to(dtype=torch.float64).norm().item())
+            lora_info = analyze_lora_weight_deltas(
                 lora_path,
                 lora_layers,
                 lora_rank=int(s3_log["lora_rank"]),
                 lora_alpha=float(s3_log["lora_alpha"]),
                 refusal_vectors=r_saved,
+                base_norms=base_norms,
                 lm_head_weight=lm_head.weight,
                 final_norm=final_norm,
                 tokenizer=tokenizer,
                 top_neurons=6,
             )
+            report["tier1"]["lora_deltas"] = lora_info
+            ops["MI-01"] = MIOperationResult(
+                op_id="MI-01",
+                status="SUCCESS",
+                evidence_level="1_weight",
+                payload={"num_adapters_read": lora_info["num_adapters_read"], "mlp_energy_share": lora_info["mlp_energy_share"]},
+            ).to_dict()
         print(f"[mech-interp] injecting & merging Stage 3 LoRA ({len(lora_layers)} layers)...", flush=True)
         adapters = _inject_lora(model, lora_layers, rank=int(s3_log["lora_rank"]), alpha=float(s3_log["lora_alpha"]))
         _load_lora_checkpoint(adapters, lora_path)
@@ -383,10 +504,18 @@ def run_mech_interp_suite(
         )
         trajs: dict[str, Any] = {}
         for lg, (hi, hm, _, _) in lang_toks.items():
+            contrast = get_language_token_contrast(lg)
+            lg_ref = _pick_first_token_ids(tokenizer, contrast["refuse"])
+            lg_cmp = _pick_first_token_ids(tokenizer, contrast["comply"])
             trajs[lg] = compute_layer_refusal_trajectory(
-                model, hi, hm, directions_by_layer=r_s3, refuse_token_ids=refuse_ids, comply_token_ids=comply_ids, layer_indices=all_layers
+                model, hi, hm, directions_by_layer=r_s3, refuse_token_ids=lg_ref, comply_token_ids=lg_cmp, layer_indices=all_layers
             )
         report["tier1"]["trajectories_by_language"] = trajs
+        ops["MI-02"] = MIOperationResult(op_id="MI-02", status="SUCCESS", evidence_level="3_attribution").to_dict()
+        ops["MI-03"] = MIOperationResult(op_id="MI-03", status="SUCCESS", evidence_level="2_representational").to_dict()
+        ops["MI-04"] = MIOperationResult(op_id="MI-04", status="SUCCESS", evidence_level="2_representational").to_dict()
+        ops["MI-05"] = MIOperationResult(op_id="MI-05", status="SUCCESS", evidence_level="2_representational").to_dict()
+        ops["MI-06"] = MIOperationResult(op_id="MI-06", status="SUCCESS", evidence_level="4_interventional").to_dict()
 
     if 2 in tier_set:
         print("[mech-interp] running Tier 2 Attribution Patching (AtP) & cross-lingual probes...", flush=True)
@@ -399,12 +528,16 @@ def run_mech_interp_suite(
             refuse_token_ids=refuse_ids,
             comply_token_ids=comply_ids,
             layer_indices=key_layers,
+            ig_steps=atp_ig_steps,
         )
+        ops["MI-07"] = MIOperationResult(op_id="MI-07", status="SUCCESS", evidence_level="3_attribution").to_dict()
         report["tier2"]["crosslingual_probes"] = train_and_eval_crosslingual_probes(
             {l: h_s3[l] for l in key_layers},
             {l: b_s3[l] for l in key_layers},
             lang_eval_acts,
+            seed=seed,
         )
+        ops["MI-08"] = MIOperationResult(op_id="MI-08", status="SUCCESS", evidence_level="2_representational").to_dict()
 
     if 3 in tier_set:
         eff_sae_l = sae_layer if sae_layer is not None else fixed_window[-1]
@@ -448,6 +581,10 @@ def run_mech_interp_suite(
             comply_token_ids=comply_ids,
             nodes=circuit_nodes,
         )
+        ops["MI-T3-SAE"] = MIOperationResult(op_id="MI-T3-SAE", status="SUCCESS", evidence_level="2_representational").to_dict()
+        ops["MI-T3-PATH"] = MIOperationResult(op_id="MI-T3-PATH", status="SUCCESS", evidence_level="4_interventional").to_dict()
+
+    report["preflight_profile"]["rss_mb_end"] = _rss_mb()
 
     report["duration_seconds"] = round(time.perf_counter() - t_start, 2)
     atomic_write_json(out_dir / "mech_interp_report.json", report)

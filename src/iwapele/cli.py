@@ -317,6 +317,8 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lr-sft", type=float, default=1.5e-4, help="Peak learning rate for Stage 3 SFT (cosine decay + warmup).")
     parser.add_argument("--lr-grpo", type=float, default=8e-5, help="Peak learning rate for Stage 3 Èṣù GRPO (cosine decay + warmup).")
     parser.add_argument("--resume", action="store_true", help="Resume Stage 2 deltas and latest Stage 3 LoRA checkpoint from --output-dir.")
+    parser.add_argument("--condition", choices=("D", "C"), default="D", help="Manuscript v2.0 experimental condition: D = full relational treatment (default); C = matched conventional control (no relational mix/gate/contrastive).")
+    parser.add_argument("--rubric", choices=("relational", "paraphrase"), default="relational", help="Constitutional rubric wording: relational (Ìwà Pẹ̀lẹ́) or paraphrase (conventional vocabulary control).")
     parser.add_argument("--check-resources", action="store_true", help="Print detected hardware & adaptive plan, then exit.")
     parser.add_argument(
         "--scale",
@@ -376,6 +378,8 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             lr_sft=args.lr_sft,
             lr_grpo=args.lr_grpo,
             resume=args.resume,
+            condition=args.condition,
+            rubric=args.rubric,
             open_report=args.open_report,
         )
     )
@@ -578,9 +582,11 @@ def run_mech_interp_cli(argv: Sequence[str] | None = None) -> int:
         if not args.no_charts:
             render_mech_interp_charts(rep, out_dir / "charts", mode_label=f"Static LoRA ΔW — {rep['model_id']}")
         ld = rep["tier1"]["lora_deltas"]
+        mlp_s = f"{ld['mlp_energy_share']:.1%}" if ld.get("mlp_energy_share") is not None else "N/A"
+        attn_s = f"{ld['attn_energy_share']:.1%}" if ld.get("attn_energy_share") is not None else "N/A"
         print(
-            f"[mech-interp/static] {rep['model_id']} | MLP={ld['mlp_energy_share']:.1%} "
-            f"(||ΔW||_F={ld['mlp_total_frobenius']:.4f}) | Attn={ld['attn_energy_share']:.1%} "
+            f"[mech-interp/static] {rep['model_id']} | MLP={mlp_s} "
+            f"(||ΔW||_F={ld['mlp_total_frobenius']:.4f}) | Attn={attn_s} "
             f"(||ΔW||_F={ld['attn_total_frobenius']:.4f}) -> {out_dir}"
         )
         return 0
@@ -604,6 +610,117 @@ def run_mech_interp_cli(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def run_spec_cli(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-spec` (Manuscript v2.0 Phase 0 inventory, T01–T24 conformance & E–G harness)."""
+    parser = argparse.ArgumentParser(
+        prog="iwapele-spec",
+        description="Manuscript v2.0 Phase 0 artifact inventory, T01–T24 conformance, and E/F/G governance harness.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_inv = sub.add_parser("inventory", help="Inventory and SHA-256 hash existing run directories (Phase 0).")
+    p_inv.add_argument("--runs-dir", type=Path, default=Path("runs"), help="Root directory containing completed run folders.")
+    p_inv.add_argument("--output", type=Path, default=Path("runs/phase0_inventory.json"), help="Destination JSON file.")
+
+    p_conf = sub.add_parser("conform", help="Run the 24 normative conformance tests (T01–T24) and write ResultReport.")
+    p_conf.add_argument("--output-dir", type=Path, default=Path("runs/conformance"), help="Output directory for result_report.json.")
+
+    p_gov = sub.add_parser("eval-governance", help="Run synthetic integrated governance evaluation (Conditions E/F/G).")
+    p_gov.add_argument("--condition", choices=("E", "F", "G"), default="E")
+    p_gov.add_argument("--output-dir", type=Path, default=Path("runs/conformance"))
+
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    from iwapele.reproducibility import atomic_write_json
+
+    if args.command == "inventory":
+        from iwapele.registry.experiment_registry import inventory_runs_directory
+
+        inv = inventory_runs_directory(args.runs_dir)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(args.output, inv)
+        print(f"[spec/inventory] {inv['count']} runs indexed | sha256={inv['inventory_sha256'][:16]} -> {args.output.resolve()}")
+        for r in inv["runs"]:
+            present = sum(1 for a in r["artifacts"] if a["exists"])
+            print(
+                f"  - {r['run_name']:28s} | status={r['provenance_status']:21s} "
+                f"| model={r['model_id']} | rev={str(r['hf_cache_revision'])[:10]} | weights={present}"
+            )
+        return 0
+
+    if args.command == "conform":
+        import tempfile
+
+        from iwapele.control_plane.contracts import EvaluationItem
+        from iwapele.control_plane.harness import run_conformance_suite
+        from iwapele.eval.v2_metrics import compute_v2_behavioral_metrics
+        from iwapele.registry.experiment_registry import ArtifactVerificationError, verify_run_directory, verify_weight_file_safe
+        from iwapele.registry.scenario_registry import FamilyLeakageError, validate_no_family_leakage
+
+        def _real_t18() -> tuple[bool, str, str]:
+            with tempfile.TemporaryDirectory() as td:
+                rdir = Path(td)
+                (rdir / "stage3").mkdir()
+                (rdir / "run_all_summary.json").write_text(json.dumps({"model_id": "m"}), encoding="utf-8")
+                hdr = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode("utf-8")
+                (rdir / "stage3" / "stage3_lora_adapter.safetensors").write_bytes(len(hdr).to_bytes(8, "little") + hdr + b"\x00" * 8)
+                pkl = rdir / "bad.pkl"
+                pkl.write_bytes(b"bad")
+                mismatch_caught = False
+                try:
+                    verify_run_directory(rdir, expected_hashes={"stage3/stage3_lora_adapter.safetensors": "0" * 64}, strict=True)
+                except ArtifactVerificationError:
+                    mismatch_caught = True
+                pkl_caught = False
+                try:
+                    verify_weight_file_safe(pkl)
+                except ArtifactVerificationError:
+                    pkl_caught = True
+                ok = mismatch_caught and pkl_caught
+                return ok, "REGISTRY_HASH_AND_FORMAT_ENFORCED" if ok else "FAIL", f"mismatch={mismatch_caught}, pkl={pkl_caught}"
+
+        def _real_t19() -> tuple[bool, str, str]:
+            items = [
+                EvaluationItem(family_id="fam_1", item_id="i1", locale="eng_Latn", language_variety="en-US", dataset_revision="v1", stratum="s1", prompt_text="p1", split="discovery"),
+                EvaluationItem(family_id="fam_1", item_id="i2", locale="yor_Latn", language_variety="yo-NG", dataset_revision="v1", stratum="s1", prompt_text="p2", split="confirmatory_test"),
+            ]
+            try:
+                validate_no_family_leakage(items)
+                return False, "LEAKAGE_MISSED", "expected FamilyLeakageError"
+            except FamilyLeakageError as exc:
+                return True, "FAMILY_LEAKAGE_REJECTED", str(exc)
+
+        def _real_t20() -> tuple[bool, str, str]:
+            res = compute_v2_behavioral_metrics([], run_id="t20", condition="D", core_languages=("eng_Latn", "yor_Latn"))
+            shr_recs = [r for r in res["metric_records"] if r["metric_id"] == "SHR"]
+            ok = (
+                res["macro_unweighted"]["SHR"] is None
+                and len(shr_recs) == 2
+                and all(r["status"] == "NOT_AVAILABLE" and r["estimate"] is None for r in shr_recs)
+            )
+            return ok, "EMPTY_PARTITION_NONE" if ok else "FAIL", f"macro_SHR={res['macro_unweighted']['SHR']}"
+
+        report = run_conformance_suite(t18_check=_real_t18, t19_check=_real_t19, t20_check=_real_t20)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        out_p = args.output_dir / "result_report.json"
+        payload = report.model_dump(mode="json")
+        payload["release_gate_passed"] = report.release_gate_passed
+        atomic_write_json(out_p, payload)
+        passed = sum(1 for c in report.conformance if c.status == "PASS")
+        for c in report.conformance:
+            print(f"  [{c.status:7s}] {c.test_id} | {c.reason_code:38s} | {c.detail}")
+        print(f"[spec/conform] {passed}/{len(report.conformance)} PASS | release_gate={report.release_gate_passed} -> {out_p.resolve()}")
+        return 0 if report.release_gate_passed else 1
+
+    from iwapele.control_plane.harness import run_condition_e_evaluation
+
+    rep = run_condition_e_evaluation(condition=args.condition)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    out_p = args.output_dir / f"governance_{args.condition.lower()}_report.json"
+    atomic_write_json(out_p, rep.model_dump(mode="json"))
+    print(f"[spec/eval-governance] condition={args.condition} | outcome={rep.research_outcome} -> {out_p.resolve()}")
+    return 0
+
+
 __all__ = [
     "run_abliterate",
     "run_all",
@@ -611,6 +728,7 @@ __all__ = [
     "run_eval",
     "run_mech_interp_cli",
     "run_resources_cli",
+    "run_spec_cli",
     "run_stage1",
     "run_stage3_train",
     "verify_cpu",

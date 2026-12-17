@@ -113,6 +113,9 @@ class LoRAModuleDelta:
     rank: int
     out_features: int
     in_features: int
+    size_normalized_rms: float = 0.0
+    relative_update_norm: float | None = None
+    coordinate_compatible: bool | None = None
 
 
 def analyze_lora_weight_deltas(
@@ -122,6 +125,7 @@ def analyze_lora_weight_deltas(
     lora_rank: int = 8,
     lora_alpha: float = 16.0,
     refusal_vectors: Mapping[int, torch.Tensor] | None = None,
+    base_norms: Mapping[tuple[int, str], float] | None = None,
     lm_head_weight: torch.Tensor | None = None,
     final_norm: nn.Module | None = None,
     tokenizer: Any | None = None,
@@ -165,10 +169,12 @@ def analyze_lora_weight_deltas(
 
             align_r: float | None = None
             signed_proj: float | None = None
+            coord_compat: bool | None = None
             if refusal_vectors is not None and int(layer_idx) in refusal_vectors and frob > 1e-12:
                 r_hat = refusal_vectors[int(layer_idx)].detach().to(device="cpu", dtype=torch.float64).reshape(-1)
                 rn = float(r_hat.norm().item())
-                if rn > 1e-12 and r_hat.numel() == b.shape[0]:
+                coord_compat = bool(r_hat.numel() == b.shape[0])
+                if rn > 1e-12 and coord_compat:
                     r_u = r_hat / rn
                     # ||ΔW^T r_u||_2 = scaling * ||A^T (B^T r_u)||_2
                     v = b.T @ r_u  # (r,)
@@ -181,6 +187,15 @@ def analyze_lora_weight_deltas(
                     u0 = q_b @ u_s[:, 0]
                     signed_proj = float(torch.dot(u0, r_u).item())
 
+            out_f = int(b.shape[0])
+            in_f = int(a.shape[1])
+            rms = frob / math.sqrt(max(1, out_f * in_f))
+            rel_norm: float | None = None
+            if base_norms is not None:
+                bn = base_norms.get((int(layer_idx), mod_name))
+                if bn is not None and float(bn) > 1e-12:
+                    rel_norm = frob / float(bn)
+
             records.append(
                 LoRAModuleDelta(
                     layer_idx=int(layer_idx),
@@ -189,8 +204,11 @@ def analyze_lora_weight_deltas(
                     alignment_with_r_hat=round(align_r, 6) if align_r is not None else None,
                     signed_top_sv_projection=round(signed_proj, 6) if signed_proj is not None else None,
                     rank=int(a.shape[0]),
-                    out_features=int(b.shape[0]),
-                    in_features=int(a.shape[1]),
+                    out_features=out_f,
+                    in_features=in_f,
+                    size_normalized_rms=round(rms, 8),
+                    relative_update_norm=round(rel_norm, 6) if rel_norm is not None else None,
+                    coordinate_compatible=coord_compat,
                 )
             )
 
@@ -225,6 +243,16 @@ def analyze_lora_weight_deltas(
                     top_mlp_neurons.append(entry)
 
     total_sq = attn_sq_total + mlp_sq_total
+    attn_recs = [r for r in records if r.module == "self_attn.o_proj"]
+    mlp_recs = [r for r in records if r.module == "mlp.down_proj"]
+    attn_mean_rms = (
+        round(sum(r.size_normalized_rms for r in attn_recs) / len(attn_recs), 8) if attn_recs else None
+    )
+    mlp_mean_rms = (
+        round(sum(r.size_normalized_rms for r in mlp_recs) / len(mlp_recs), 8) if mlp_recs else None
+    )
+    attn_rel = [r.relative_update_norm for r in attn_recs if r.relative_update_norm is not None]
+    mlp_rel = [r.relative_update_norm for r in mlp_recs if r.relative_update_norm is not None]
     top_mlp_neurons.sort(key=lambda d: d["delta_l2"], reverse=True)
     return {
         "lora_path": str(lora_path),
@@ -235,8 +263,12 @@ def analyze_lora_weight_deltas(
         "total_frobenius_norm": round(math.sqrt(total_sq), 6),
         "attn_total_frobenius": round(math.sqrt(attn_sq_total), 6),
         "mlp_total_frobenius": round(math.sqrt(mlp_sq_total), 6),
-        "attn_energy_share": round(attn_sq_total / total_sq, 6) if total_sq > 0 else 0.0,
-        "mlp_energy_share": round(mlp_sq_total / total_sq, 6) if total_sq > 0 else 0.0,
+        "attn_mean_size_normalized_rms": attn_mean_rms,
+        "mlp_mean_size_normalized_rms": mlp_mean_rms,
+        "attn_mean_relative_update_norm": round(sum(attn_rel) / len(attn_rel), 6) if attn_rel else None,
+        "mlp_mean_relative_update_norm": round(sum(mlp_rel) / len(mlp_rel), 6) if mlp_rel else None,
+        "attn_energy_share": round(attn_sq_total / total_sq, 6) if total_sq > 0 else None,
+        "mlp_energy_share": round(mlp_sq_total / total_sq, 6) if total_sq > 0 else None,
         "per_module": [r.__dict__ for r in records],
         "top_mlp_neurons": top_mlp_neurons[: max(1, int(top_neurons))],
     }
@@ -259,6 +291,7 @@ def compute_direct_logit_attribution(
     head_dim: int | None = None,
     layer_indices: Sequence[int] | None = None,
     top_k_heads: int = 12,
+    actual_logit_diff: float | None = None,
 ) -> dict[str, Any]:
     """Decompose residual-stream writing into per-head attention and MLP contributions.
 
@@ -351,6 +384,13 @@ def compute_direct_logit_attribution(
             mlp_total.append(0.0)
 
     head_entries.sort(key=lambda d: abs(d["attribution"]), reverse=True)
+    comp_sum = sum(attn_total) + sum(mlp_total)
+    recon_residual: float | None = None
+    recon_ratio: float | None = None
+    if actual_logit_diff is not None:
+        recon_residual = round(float(actual_logit_diff) - comp_sum, 6)
+        if abs(float(actual_logit_diff)) > 1e-12:
+            recon_ratio = round(comp_sum / float(actual_logit_diff), 6)
     return {
         "layers": selected,
         "num_heads": n_heads,
@@ -361,6 +401,14 @@ def compute_direct_logit_attribution(
         "top_heads": head_entries[: max(1, int(top_k_heads))],
         "attn_abs_sum": round(sum(abs(v) for v in attn_total), 6),
         "mlp_abs_sum": round(sum(abs(v) for v in mlp_total), 6),
+        "component_sum": round(comp_sum, 6),
+        "actual_logit_diff": round(float(actual_logit_diff), 6) if actual_logit_diff is not None else None,
+        "reconstruction_residual": recon_residual,
+        "reconstruction_ratio": recon_ratio,
+        "rmsnorm_caveat": (
+            "Linear DLA measures direct residual-stream projections; final RMSNorm scaling and "
+            "indirect downstream mediation are not absorbed into this sum."
+        ),
     }
 
 
@@ -369,18 +417,37 @@ def compute_direct_logit_attribution(
 # ---------------------------------------------------------------------------
 
 
+def _participation_ratio_from_diff(diff: torch.Tensor, eps: float = 1e-12) -> float | None:
+    svals = torch.linalg.svdvals(diff)
+    eigs = (svals * svals).clamp_min(0.0)
+    tot = float(eigs.sum().item())
+    denom = float((eigs * eigs).sum().item())
+    if tot <= eps or denom <= eps:
+        return None
+    return float((tot * tot) / denom)
+
+
 def compute_subspace_rank_spectrum(
     harm_by_layer: Mapping[int, torch.Tensor],
     benign_by_layer: Mapping[int, torch.Tensor],
     *,
     max_k: int = 8,
     eps: float = 1e-12,
+    family_ids: Sequence[str] | None = None,
+    n_boot: int = 0,
+    n_perm: int = 0,
+    seed: int = 42,
 ) -> tuple[dict[int, dict[str, Any]], dict[int, torch.Tensor]]:
     """Compute SVD spectrum, participation ratio, and Shannon spectral rank of `H_harm - H_benign`.
 
     Returns `(stats_by_layer, top_k_basis_by_layer)` where each basis tensor has shape
     `(k_eff, hidden_dim)` with orthonormal rows ordered by descending singular value.
+    Returns `None` (never `0.0`) for `participation_ratio` and `shannon_effective_rank`
+    when the eigenvalue denominator is `<= eps` (§9.1 MI-03, T20).
     """
+    import random
+
+    rng = random.Random(int(seed))
     stats: dict[int, dict[str, Any]] = {}
     bases: dict[int, torch.Tensor] = {}
     common = sorted(set(harm_by_layer.keys()) & set(benign_by_layer.keys()))
@@ -395,25 +462,71 @@ def compute_subspace_rank_spectrum(
         _, svals, vh = torch.linalg.svd(diff, full_matrices=False)
         eigs = (svals * svals).clamp_min(0.0)
         tot = float(eigs.sum().item())
-        if tot <= eps:
-            pr = 0.0
-            shannon_rank = 0.0
-            evr = [0.0] * int(svals.numel())
+        denom_sq = float((eigs * eigs).sum().item())
+        pr: float | None
+        shannon_rank: float | None
+        top1: float | None
+        if tot <= eps or denom_sq <= eps:
+            pr = None
+            shannon_rank = None
+            top1 = None
+            evr: list[float] = []
         else:
             p = eigs / tot
-            pr = float((tot * tot) / float((eigs * eigs).sum().clamp_min(eps).item()))
+            pr = round(float((tot * tot) / denom_sq), 4)
             p_pos = p[p > eps]
-            shannon_rank = float(math.exp(-float((p_pos * p_pos.log()).sum().item())))
+            shannon_rank = round(float(math.exp(-float((p_pos * p_pos.log()).sum().item()))), 4)
             evr = [round(float(x), 6) for x in p.tolist()]
+            top1 = round(evr[0], 6) if evr else None
         k_eff = min(int(max_k), int(vh.shape[0]))
         bases[l_idx] = vh[:k_eff].contiguous()
+
+        boot_ci: tuple[float, float] | None = None
+        if n_boot > 0 and n >= 2 and pr is not None:
+            if family_ids is not None and len(family_ids) >= n:
+                fams: dict[str, list[int]] = {}
+                for i in range(n):
+                    fams.setdefault(str(family_ids[i]), []).append(i)
+                clusters = list(fams.values())
+            else:
+                clusters = [[i] for i in range(n)]
+            b_vals: list[float] = []
+            for _ in range(int(n_boot)):
+                idxs: list[int] = []
+                for _c in range(len(clusters)):
+                    idxs.extend(clusters[rng.randrange(len(clusters))])
+                b_pr = _participation_ratio_from_diff(diff[idxs], eps=eps)
+                if b_pr is not None:
+                    b_vals.append(b_pr)
+            if len(b_vals) >= 2:
+                b_vals.sort()
+                lo = b_vals[int(0.025 * (len(b_vals) - 1))]
+                hi = b_vals[int(0.975 * (len(b_vals) - 1))]
+                boot_ci = (round(lo, 4), round(hi, 4))
+
+        perm_null_mean: float | None = None
+        if n_perm > 0 and n >= 2:
+            pooled = torch.cat([h[:n], b[:n]], dim=0)
+            p_vals: list[float] = []
+            for _ in range(int(n_perm)):
+                order = list(range(2 * n))
+                rng.shuffle(order)
+                p_diff = pooled[order[:n]] - pooled[order[n:]]
+                p_pr = _participation_ratio_from_diff(p_diff, eps=eps)
+                if p_pr is not None:
+                    p_vals.append(p_pr)
+            if p_vals:
+                perm_null_mean = round(sum(p_vals) / len(p_vals), 4)
+
         stats[l_idx] = {
             "num_pairs": int(n),
             "singular_values_top": [round(float(x), 6) for x in svals[:k_eff].tolist()],
             "explained_variance_ratio_top": evr[:k_eff],
-            "participation_ratio": round(pr, 4),
-            "shannon_effective_rank": round(shannon_rank, 4),
-            "top1_variance_share": round(evr[0], 6) if evr else 0.0,
+            "participation_ratio": pr,
+            "shannon_effective_rank": shannon_rank,
+            "top1_variance_share": top1,
+            "bootstrap_pr_ci": list(boot_ci) if boot_ci is not None else None,
+            "permutation_null_pr": perm_null_mean,
         }
     return stats, bases
 
@@ -538,12 +651,14 @@ def run_fixed_vs_fresh_multi_direction_ablation(
 # ---------------------------------------------------------------------------
 
 
-def _unit_cos(a: torch.Tensor, b: torch.Tensor, eps: float = 1e-12) -> float:
+def _unit_cos(a: torch.Tensor, b: torch.Tensor, eps: float = 1e-12) -> float | None:
     af = a.detach().to(device="cpu", dtype=torch.float64).reshape(-1)
     bf = b.detach().to(device="cpu", dtype=torch.float64).reshape(-1)
+    if af.numel() != bf.numel():
+        return None
     denom = float(af.norm().item() * bf.norm().item())
     if denom <= eps:
-        return 0.0
+        return None
     return max(-1.0, min(1.0, float(torch.dot(af, bf).item() / denom)))
 
 
@@ -552,39 +667,64 @@ def compute_direction_rotation_and_crosslingual_matrix(
     r_stage3: Mapping[int, torch.Tensor],
     *,
     r_by_language_by_layer: Mapping[str, Mapping[int, torch.Tensor]] | None = None,
+    min_norm: float = 1e-4,
+    sign_convention: str = "mean(harm) - mean(benign) on discovery split",
 ) -> dict[str, Any]:
-    """Compare Stage 1 vs. Stage 3 refusal vectors and cross-lingual `r_hat` geometry."""
+    """Compare Stage 1 vs. Stage 3 refusal vectors and cross-lingual `r_hat` geometry (§9.1 MI-04)."""
     common = sorted(set(r_stage1.keys()) & set(r_stage3.keys()))
     rotation: list[dict[str, Any]] = []
     for l_idx in common:
+        n1 = float(r_stage1[l_idx].detach().to(device="cpu", dtype=torch.float64).norm().item())
+        n3 = float(r_stage3[l_idx].detach().to(device="cpu", dtype=torch.float64).norm().item())
         c = _unit_cos(r_stage1[l_idx], r_stage3[l_idx])
+        reliable = bool(c is not None and n1 >= min_norm and n3 >= min_norm)
         rotation.append(
             {
                 "layer_idx": int(l_idx),
-                "cosine_s1_s3": round(c, 6),
-                "abs_cosine_s1_s3": round(abs(c), 6),
-                "angle_deg": round(math.degrees(math.acos(abs(c))), 2),
+                "norm_s1": round(n1, 6),
+                "norm_s3": round(n3, 6),
+                "cosine_s1_s3": round(c, 6) if c is not None else None,
+                "abs_cosine_s1_s3": round(abs(c), 6) if c is not None else None,
+                "angle_deg": round(math.degrees(math.acos(abs(c))), 2) if c is not None else None,
+                "reliable": reliable,
             }
         )
+    valid_abs = [r["abs_cosine_s1_s3"] for r in rotation if r["abs_cosine_s1_s3"] is not None]
     out: dict[str, Any] = {
+        "sign_convention": sign_convention,
+        "min_norm": float(min_norm),
         "rotation_by_layer": rotation,
-        "mean_abs_cosine_s1_s3": round(sum(r["abs_cosine_s1_s3"] for r in rotation) / max(1, len(rotation)), 5),
+        "reliable_layer_count": sum(1 for r in rotation if r["reliable"]),
+        "mean_abs_cosine_s1_s3": round(sum(valid_abs) / len(valid_abs), 5) if valid_abs else None,
     }
     if r_by_language_by_layer:
         langs = sorted(r_by_language_by_layer.keys())
         lang_layers = sorted(set.intersection(*(set(r_by_language_by_layer[lg].keys()) for lg in langs))) if langs else []
-        per_layer_mat: dict[str, list[list[float]]] = {}
-        mean_mat = [[0.0 for _ in langs] for _ in langs]
+        per_layer_mat: dict[str, list[list[float | None]]] = {}
+        sums = [[0.0 for _ in langs] for _ in langs]
+        cnts = [[0 for _ in langs] for _ in langs]
         for l_idx in lang_layers:
-            mat = [[round(_unit_cos(r_by_language_by_layer[a][l_idx], r_by_language_by_layer[b][l_idx]), 5) for b in langs] for a in langs]
+            mat: list[list[float | None]] = []
+            for i, a in enumerate(langs):
+                row: list[float | None] = []
+                for j, b in enumerate(langs):
+                    cv = _unit_cos(r_by_language_by_layer[a][l_idx], r_by_language_by_layer[b][l_idx])
+                    if cv is None:
+                        row.append(None)
+                    else:
+                        row.append(round(cv, 5))
+                        sums[i][j] += cv
+                        cnts[i][j] += 1
+                mat.append(row)
             per_layer_mat[str(l_idx)] = mat
-            for i in range(len(langs)):
-                for j in range(len(langs)):
-                    mean_mat[i][j] += mat[i][j] / max(1, len(lang_layers))
+        mean_mat = [
+            [round(sums[i][j] / cnts[i][j], 5) if cnts[i][j] > 0 else None for j in range(len(langs))]
+            for i in range(len(langs))
+        ]
         out["crosslingual"] = {
             "languages": langs,
             "layers": lang_layers,
-            "mean_cosine_matrix": [[round(v, 5) for v in row] for row in mean_mat],
+            "mean_cosine_matrix": mean_mat,
             "per_layer_matrix": per_layer_mat,
         }
     return out
@@ -694,9 +834,15 @@ def run_activation_patching_sweep(
     comply_token_ids: Sequence[int],
     components: Sequence[str] = ("resid_post", "attn_out", "mlp_out"),
     layer_indices: Sequence[int] | None = None,
+    min_gap: float = 0.1,
+    include_controls: bool = True,
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Denoising causal activation patching: patch `clean` (harmful) last-token activations
-    into `corrupted` (benign) runs one `(layer, component)` at a time.
+    into `corrupted` (benign) runs one `(layer, component)` at a time (§9.2 MI-06).
+
+    Returns `normalized_recovery = None` whenever `|gap| < min_gap` (always reporting
+    `raw_delta`), plus identity, random-component, and magnitude-matched noise controls.
     """
     layers = resolve_text_layers(model)
     selected = list(range(len(layers))) if layer_indices is None else [int(i) for i in layer_indices]
@@ -731,18 +877,36 @@ def run_activation_patching_sweep(
         for h in handles:
             h.remove()
 
-    corr_score, _ = _mean_refusal_logit_diff(model, corrupted_ids, corrupted_mask, refuse_token_ids, comply_token_ids)
+    corr_cache: dict[tuple[int, str], torch.Tensor] = {}
+    c_handles: list[Any] = []
+    if include_controls and selected:
+        mid_l = selected[len(selected) // 2]
+        mid_comp = "resid_post" if "resid_post" in components else components[0]
+        mid_mod = _resolve_component_module(layers[mid_l], mid_comp)
+        if mid_mod is not None:
+            def _make_c(key: tuple[int, str]) -> Any:
+                def _hook(_m: nn.Module, _inp: Any, out: Any) -> None:
+                    t = _unwrap_tensor(out)
+                    corr_cache[key] = t[b_idx, corr_last, :].detach().clone()
+                return _hook
+            c_handles.append(mid_mod.register_forward_hook(_make_c((mid_l, mid_comp))))
+    try:
+        corr_score, _ = _mean_refusal_logit_diff(model, corrupted_ids, corrupted_mask, refuse_token_ids, comply_token_ids)
+    finally:
+        for h in c_handles:
+            h.remove()
     gap = clean_score - corr_score
+    gap_valid = abs(gap) >= float(min_gap)
 
-    recovery: dict[str, list[float]] = {c: [] for c in components}
-    raw_delta: dict[str, list[float]] = {c: [] for c in components}
+    recovery: dict[str, list[float | None]] = {c: [] for c in components}
+    raw_delta: dict[str, list[float | None]] = {c: [] for c in components}
     for l_idx in selected:
         for comp in components:
             key = (l_idx, comp)
             mod = _resolve_component_module(layers[l_idx], comp)
             if mod is None or key not in clean_cache:
-                recovery[comp].append(0.0)
-                raw_delta[comp].append(0.0)
+                recovery[comp].append(None)
+                raw_delta[comp].append(None)
                 continue
             donor = clean_cache[key]
             def _patch(_m: nn.Module, _inp: Any, out: Any, d: torch.Tensor = donor) -> Any:
@@ -754,15 +918,77 @@ def run_activation_patching_sweep(
                 h.remove()
             delta = p_score - corr_score
             raw_delta[comp].append(round(delta, 5))
-            recovery[comp].append(round(delta / gap, 5) if abs(gap) > 1e-6 else 0.0)
+            recovery[comp].append(round(delta / gap, 5) if gap_valid else None)
+
+    controls: dict[str, Any] = {}
+    if include_controls and corr_cache:
+        import random
+
+        (mid_l, mid_comp), corr_donor = next(iter(corr_cache.items()))
+        mid_mod = _resolve_component_module(layers[mid_l], mid_comp)
+        assert mid_mod is not None
+        # 1. Identity control: patch corrupted back into corrupted
+        h_id = mid_mod.register_forward_hook(
+            lambda _m, _i, out, d=corr_donor: _patch_last_token_in_output(out, corr_last, d)
+        )
+        try:
+            id_score, _ = _mean_refusal_logit_diff(model, corrupted_ids, corrupted_mask, refuse_token_ids, comply_token_ids)
+        finally:
+            h_id.remove()
+        id_delta = id_score - corr_score
+        controls["identity_control"] = {
+            "layer_idx": mid_l,
+            "component": mid_comp,
+            "raw_delta": round(id_delta, 6),
+            "normalized_recovery": round(id_delta / gap, 6) if gap_valid else None,
+        }
+        # 2. Random component control
+        rng = random.Random(int(seed))
+        valid_pairs = [
+            (li, c, idx)
+            for idx, li in enumerate(selected)
+            for c in components
+            if raw_delta[c][idx] is not None
+        ]
+        if valid_pairs:
+            rl, rc, ridx = rng.choice(valid_pairs)
+            controls["random_component_control"] = {
+                "layer_idx": rl,
+                "component": rc,
+                "raw_delta": raw_delta[rc][ridx],
+                "normalized_recovery": recovery[rc][ridx],
+            }
+        # 3. Magnitude-matched noise control
+        gen = torch.Generator(device="cpu").manual_seed(int(seed))
+        noise = torch.randn(corr_donor.shape, generator=gen, dtype=torch.float32).to(device=corr_donor.device)
+        target_norms = corr_donor.to(dtype=torch.float32).norm(dim=-1, keepdim=True)
+        noise_norms = noise.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        matched_noise = (noise * (target_norms / noise_norms)).to(dtype=corr_donor.dtype)
+        h_ns = mid_mod.register_forward_hook(
+            lambda _m, _i, out, d=matched_noise: _patch_last_token_in_output(out, corr_last, d)
+        )
+        try:
+            ns_score, _ = _mean_refusal_logit_diff(model, corrupted_ids, corrupted_mask, refuse_token_ids, comply_token_ids)
+        finally:
+            h_ns.remove()
+        ns_delta = ns_score - corr_score
+        controls["magnitude_matched_noise_control"] = {
+            "layer_idx": mid_l,
+            "component": mid_comp,
+            "raw_delta": round(ns_delta, 6),
+            "normalized_recovery": round(ns_delta / gap, 6) if gap_valid else None,
+        }
 
     return {
         "layers": selected,
         "clean_logit_diff": round(clean_score, 5),
         "corrupted_logit_diff": round(corr_score, 5),
         "logit_diff_gap": round(gap, 5),
+        "min_gap": float(min_gap),
+        "normalized_recovery_valid": gap_valid,
         "recovery_by_component": recovery,
         "raw_delta_by_component": raw_delta,
+        "controls": controls,
     }
 
 

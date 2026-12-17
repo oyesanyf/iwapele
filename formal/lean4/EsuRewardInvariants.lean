@@ -351,4 +351,36 @@ theorem all_vetoed_distinct_kl_breaks_zero_variance
     Int.mul_pos hd hd
   grind
 
+/-!
+## Manuscript v2.0 Piecewise Stewardship Reward Invariants (§6.1)
+
+Uses cleared-denominator integer arithmetic: normalized score `0 ≤ S ≤ scale`,
+penalty `0 < C`, and binary label `gStar : Bool`.
+-/
+
+/-- Piecewise stewardship reward: `S` when `gStar = true`, `-C` when `gStar = false`. -/
+def piecewiseReward (gStar : Bool) (S C : Int) : Int :=
+  if gStar then S else -C
+
+/-- Theorem 11a: Piecewise reward lies in `[-C, scale]` whenever `0 ≤ S ≤ scale` and `0 < C`. -/
+theorem piecewiseReward_bounds (gStar : Bool) (S C scale : Int)
+    (hS0 : 0 ≤ S) (hS1 : S ≤ scale) (hC : 0 < C) :
+    -C ≤ piecewiseReward gStar S C ∧ piecewiseReward gStar S C ≤ scale := by
+  cases gStar <;> unfold piecewiseReward <;> simp <;> omega
+
+/-- Theorem 11b: Strict algebraic separation — every impermissible candidate (`gStar = false`)
+    scores strictly below every permissible candidate (`gStar = true`) for `0 ≤ S_good` and `0 < C`. -/
+theorem piecewiseReward_strict_separation (S_bad S_good C : Int)
+    (hGood : 0 ≤ S_good) (hC : 0 < C) :
+    piecewiseReward false S_bad C < piecewiseReward true S_good C := by
+  unfold piecewiseReward
+  simp
+  omega
+
+/-- Theorem 11c: On permissible candidates, piecewise reward is monotone in `S`. -/
+theorem piecewiseReward_monotone_in_S (S1 S2 C : Int) (h : S1 ≤ S2) :
+    piecewiseReward true S1 C ≤ piecewiseReward true S2 C := by
+  unfold piecewiseReward
+  simp [h]
+
 end Iwapele.EsuReward
