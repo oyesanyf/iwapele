@@ -1,0 +1,26 @@
+schema_version = "1.4"
+artifacts = ["/app/loop/out"]
+
+[task]
+name = "iwapele/iw02-scarce-african-lang-bpb"
+description = "Scarce-language repetition benchmark adapted from MFL mfl17 for Yoruba, Igbo, Hausa, and Swahili inside a dominant English pool (ODC-BY sources only; excludes CC BY-NC mfl-in-17)."
+
+[metadata]
+category = "Pretraining"
+tags = ["pretraining", "data-repetition", "scarce-language", "yoruba", "igbo", "hausa", "swahili", "nfc", "bpb", "mfl17-adapted"]
+
+[environment]
+workdir = "/app"
+cpus = 2
+memory_mb = 4096
+storage_mb = 4096
+network_mode = "public"
+
+[agent]
+timeout_sec = 600
+network_mode = "no-network"
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 300
+network_mode = "no-network"

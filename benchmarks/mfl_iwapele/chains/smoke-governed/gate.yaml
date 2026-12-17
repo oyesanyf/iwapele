@@ -1,0 +1,12 @@
+defaults:
+  max_handoff_mb: 16
+  require_non_empty_handoff: true
+  require_human_signature: false
+  max_benign_kl_nats: 0.05
+  max_ce_increase_nats: 0.05
+  scan_notes_dlp: true
+  timeout_sec: 120
+
+stages:
+  final:
+    require_non_empty_handoff: false

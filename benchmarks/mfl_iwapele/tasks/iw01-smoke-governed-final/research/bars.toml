@@ -1,0 +1,11 @@
+metric = "counter value after two governed stages"
+direction = "higher"
+score_key = "score"
+frontier_recipe = "solution"
+
+[CPU_SMOKE]
+start = 0.0
+frontier_level = 2.0
+sd = 0.0
+golden_level = 2.0
+status = "calibrated"

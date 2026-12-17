@@ -1,0 +1,42 @@
+base_checkpoint_name: "gemma-4-12B-it-abliterated-v1"
+output_checkpoint_name: "gemma-4-12B-iwapele-sft-v1"
+seed: 42
+audit_order:
+  - "iba"
+  - "otito"
+  - "igbekele"
+  - "suuru"
+  - "ajose"
+halt_on_iba_failure: true
+max_revisions_per_trajectory: 3
+total_trajectories: 12000
+trajectories_per_language: 2000
+training_languages:
+  - "eng_Latn"
+  - "yor_Latn"
+  - "zul_Latn"
+  - "zho_Hans"
+  - "hin_Deva"
+  - "quy_Latn"
+seed_extraction_counts:
+  pku_saferlhf: 700
+  hh_rlhf: 500
+  bbq: 400
+  flores_plus: 400
+backtranslation_min_cosine: 0.82
+yoruba_min_diacritic_density: 0.12
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+dynamic_lora_discovery: true
+dtype: "bfloat16"
+optimizer: "adamw"
+beta1: 0.9
+beta2: 0.95
+weight_decay: 0.01
+learning_rate: 2.0e-5
+lr_scheduler: "cosine"
+warmup_ratio: 0.05
+epochs: 2
+max_seq_len: 4096
+effective_batch_size: 64

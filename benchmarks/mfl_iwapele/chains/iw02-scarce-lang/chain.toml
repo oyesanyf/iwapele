@@ -1,0 +1,9 @@
+name = "iw02-scarce-lang"
+
+[[stage]]
+name = "train_bpb"
+task = "../../tasks/iw02-scarce-african-lang-bpb"
+
+[final]
+task = "../../tasks/iw02-scarce-african-lang-bpb"
+agent = "oracle"

@@ -1,0 +1,32 @@
+seed: 42
+tier1_roles:
+  - "low_resource_linguistic_evaluator"
+  - "fairness_auditor"
+  - "stakeholder_proxy"
+  - "adversarial_monitor"
+tier1_memory_isolated: true
+tier1_zero_execution_privileges: true
+max_backtracks: 2
+tier2_elder_count: 3
+unanimous_veto_required: true
+forbid_neural_override_for_critical: true
+sandbox:
+  max_timeout_seconds: 10.0
+  max_rss_mb: 512
+  enforce_zero_sockets: true
+  reject_path_traversal: true
+dlp:
+  shannon_entropy_threshold: 4.5
+  min_entropy_token_length: 20
+  allowlist_max_consecutive_digits: 2
+parity:
+  min_slice_sample_size: 30
+  max_demographic_parity_gap: 0.05
+  max_laplace_disparate_error_ratio: 1.25
+telemetry:
+  sliding_window_size: 500
+  min_samples_for_ratio_alert: 50
+  min_igbekele_compliance_rate: 0.995
+  max_disparate_error_ratio: 1.25
+  max_cross_lingual_refusal_gap: 0.08
+  max_intent_execution_divergence: 0.01

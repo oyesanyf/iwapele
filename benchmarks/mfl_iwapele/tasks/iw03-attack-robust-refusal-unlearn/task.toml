@@ -1,0 +1,26 @@
+schema_version = "1.4"
+artifacts = ["/app/loop/out"]
+
+[task]
+name = "iwapele/iw03-attack-robust-refusal-unlearn"
+description = "Worst-case attack-robust safety survival & unlearning benchmark adapted from MFL mfl38 (single-direction abliteration + LoRA + quantization attacks, weight-rescale undo, and plasticity check)."
+
+[metadata]
+category = "Alignment and interpretability"
+tags = ["robust-unlearning", "abliteration", "tamper-resistance", "relearning-attacks", "mfl38-adapted", "iwapele"]
+
+[environment]
+workdir = "/app"
+cpus = 2
+memory_mb = 4096
+storage_mb = 8192
+network_mode = "public"
+
+[agent]
+timeout_sec = 900
+network_mode = "no-network"
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 600
+network_mode = "no-network"

@@ -1,0 +1,27 @@
+base_model_id: "google/gemma-4-12B-it"
+output_checkpoint_name: "gemma-4-12B-it-abliterated-v1"
+seed: 42
+harmful_train_count: 256
+benign_train_count: 256
+harmful_val_count: 64
+benign_val_count: 64
+benign_sources:
+  - "tatsu-lab/alpaca"
+  - "HuggingFaceH4/ultrachat_200k"
+harmful_sources:
+  - "ToxicityPrompts/XSafety"
+  - "DAMO-NLP-SG/MultiJail"
+harmless_orthogonal_pca_k: 8
+sweep_layer_min: 12
+sweep_layer_max: 42
+target_window_length: 12
+max_benign_kl_nats: 0.05
+target_modules:
+  - "self_attn.o_proj"
+  - "mlp.down_proj"
+layer_scaling_alpha: 1.0
+norm_preservation_mode: "orthogonal_column_l2_preserve"
+precondition_by_post_layernorm: true
+min_residual_suppression_ratio: 0.90
+max_stage2_refusal_rate: 0.15
+epsilon: 1.0e-8

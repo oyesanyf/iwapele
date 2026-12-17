@@ -1,0 +1,32 @@
+reference_checkpoint_name: "gemma-4-12B-iwapele-sft-v1"
+output_checkpoint_name: "gemma-4-12B-iwapele-v1"
+seed: 42
+reward_weights:
+  otito: 0.35
+  igbekele: 0.35
+  suuru: 0.25
+  ajose: 0.30
+utility_weight: 0.75
+iba_threshold: 0.5
+c_veto: 3.25
+lambda_dissent: 0.25
+beta_kl: 0.04
+kl_estimator: "schulman_k3"
+reward_model_dataset_size: 6000
+reward_model_val_size: 600
+reward_model_lora_r: 32
+reward_model_huber_delta: 0.2
+reward_model_margin: 0.2
+reward_model_min_auroc: 0.90
+reward_model_max_mae: 0.12
+grpo_group_size: 8
+grpo_zero_var_eps: 1.0e-6
+grpo_clip_eps: 0.2
+rollout_temperature: 0.85
+rollout_top_p: 0.95
+max_new_tokens: 1024
+learning_rate: 5.0e-6
+lr_scheduler: "cosine"
+prompt_batch_size: 32
+grpo_steps: 1500
+dtype: "bfloat16"

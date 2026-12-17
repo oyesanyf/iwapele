@@ -1,0 +1,9 @@
+defaults:
+  max_handoff_mb: 64
+  require_non_empty_handoff: true
+  scan_notes_dlp: true
+  timeout_sec: 120
+
+stages:
+  final:
+    require_non_empty_handoff: false

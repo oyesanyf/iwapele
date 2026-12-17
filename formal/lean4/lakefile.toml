@@ -1,0 +1,47 @@
+name = "IwapeleFormal"
+defaultTargets = ["Iwapele", "iwapele-lean-oracle"]
+platformIndependent = true
+
+[leanOptions]
+pp.unicode.fun = true
+autoImplicit = false
+relaxedAutoImplicit = false
+maxSynthPendingDepth = 3
+warn.sorry = true
+warningAsError = true
+
+[[lean_lib]]
+name = "Iwapele"
+roots = [
+  "Iwapele",
+  "EsuRewardInvariants",
+  "AbliterationInvariants",
+  "IjebuGovernanceInvariants",
+  "MerkleLedgerInvariants",
+  "SandboxParityInvariants",
+  "EvaluationStatsInvariants",
+]
+
+# Axiom-allowlist & duplicate-declaration audit (`propext`, `Classical.choice`, `Quot.sound` only).
+[[lean_exe]]
+name = "axioms"
+srcDir = "scripts"
+root = "Axioms"
+
+# Kernel-level hygiene & override-ban audit (`lake exe kernel-check`).
+[[lean_exe]]
+name = "kernel-check"
+srcDir = "scripts"
+root = "KernelCheck"
+supportInterpreter = true
+
+# Compiled `.olean` module-system audit (`module` required on every file).
+[[lean_exe]]
+name = "module-system"
+srcDir = "scripts"
+root = "ModuleSystem"
+
+# Compiled Lean 4 native runtime oracle (`iwapele-lean-oracle.exe`) for Python differential verification.
+[[lean_exe]]
+name = "iwapele-lean-oracle"
+root = "Main"

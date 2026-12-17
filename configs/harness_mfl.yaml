@@ -1,0 +1,10 @@
+# Optional MFL / Harbor-compatible harness configuration (excluded from the
+# 7-file ExperimentConfigBundle SHA-256 hash so baseline hashes remain stable).
+default_backend: "auto"
+default_harbor_env: "docker"
+default_profile: "auto"
+max_handoff_mb: 4096
+docker_network_mode: "none"
+strict_no_symlinks: true
+allow_cc_by_nc_datasets: false
+default_bars_root: "benchmarks/mfl_iwapele/tasks"

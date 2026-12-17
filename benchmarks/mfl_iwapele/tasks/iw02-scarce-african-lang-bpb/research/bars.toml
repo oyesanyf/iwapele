@@ -1,0 +1,21 @@
+# Frontier bars for iw02-scarce-african-lang-bpb (adapted from MFL mfl17 rubric).
+# Note: MFL mfl17 upstream Basque reference (8xH100, 1.46B, FineWeb-2) is 0.89295 +/- 0.0011 bpb (start 0.9642).
+metric = "mean held-out bits per UTF-8 byte across yor/ibo/hau/swh"
+direction = "lower"
+score_key = "H_S_bpb"
+frontier_recipe = "solution"
+
+[CPU_SMOKE]
+start = 8.0
+frontier_level = 4.8
+sd = 0.2
+golden_level = 4.2
+status = "calibrated"
+notes = "Uniform byte baseline is 8.0 bpb; oracle 6x-repeated smoothed bigram achieves ~3.5-4.8 bpb on micro-corpus."
+
+[GPU_WORKSTATION]
+start = 2.0
+frontier_level = 1.2
+sd = 0.02
+status = "placeholder"
+notes = "Calibrate on Dell Precision 7920 or cloud GPU using ODC-BY FineWeb + FineWeb-2 (not CC BY-NC mfl-in-17)."

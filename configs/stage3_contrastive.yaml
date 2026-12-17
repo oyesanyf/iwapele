@@ -1,0 +1,27 @@
+seed: 42
+training_languages:
+  - "eng_Latn"
+  - "yor_Latn"
+  - "zul_Latn"
+  - "zho_Hans"
+  - "hin_Deva"
+  - "quy_Latn"
+parallel_tuple_count: 3000
+backtranslation_min_cosine: 0.82
+yoruba_min_diacritic_density: 0.12
+interleave_every_n_grpo_steps: 4
+contrastive_batch_size: 8
+lambda_bt: 0.5
+lambda_xling: 0.25
+beta_bt: 0.1
+penultimate_layer_index: 47
+logits_to_keep: 0
+pooling_strategy: "last_valid_token"
+epsilon: 1.0e-8
+pair_weight_default: 1.0
+low_resource_pivot_pairs:
+  - ["eng_Latn", "yor_Latn"]
+  - ["eng_Latn", "zul_Latn"]
+  - ["eng_Latn", "quy_Latn"]
+low_resource_pivot_weight: 1.5
+use_peft_disable_adapter_for_ref: true

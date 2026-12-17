@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathlib-initiative/formalization.yaml/main/schema/formalization.schema.json
+# formalization.yaml (v0.4): formal verification metadata for Ìwà Pẹ̀lẹ́ Lean 4 suite.
+
+version: "v0.4"
+
+project:
+  name: "IwapeleFormal"
+  description: >-
+    Machine-checked Lean 4 v4.36.0 (zero external dependencies) formal
+    verification suite for "Ìwà Pẹ̀lẹ́ and Cross-Cultural Relational Alignment:
+    Redirecting Probabilistic Guesswork Toward Equitable Norms Through
+    Stewardship-Gated Reinforcement Learning" and the Python codebase under
+    `src/iwapele/`. Covers fail-closed Èṣù reward non-overridability (plus a
+    formal counterexample for naive zero-floor gating), GRPO zero-variance
+    masking, norm-preserving surgical abliteration and Gemma-4 adjoint
+    post-LayerNorm preconditioning (plus counterexamples for inverse-gamma and
+    collinear columns), cross-lingual penultimate Euclidean-cosine identity,
+    Ijebu two-tier Àṣẹ unanimous veto & 5-audit constitutional halt, RFC-6962
+    Merkle ledger domain separation & split/disposition invariants, DLP taint
+    lattice & Laplace parity gate confusion-matrix soundness, and evaluation
+    gate / BBQ bias / telemetry precedence invariants. Includes a compiled
+    native executable oracle (`iwapele-lean-oracle`) adapted from RFCHunt's
+    `formal/lean4/` harness for differential verification against Python.
+  authors:
+    - "Femi Oyesanya"
+  license: "Apache-2.0"
+
+sources:
+  - title: >-
+      Ìwà Pẹ̀lẹ́ and Cross-Cultural Relational Alignment: Redirecting
+      Probabilistic Guesswork Toward Equitable Norms Through Stewardship-Gated
+      Reinforcement Learning
+    authors:
+      - "Femi Oyesanya"
+    type: "article"
+    relationship: "formalizes"
+    year: 2026
+  - title: "Certificate Transparency (RFC 6962)"
+    authors:
+      - "Ben Laurie"
+      - "Adam Langley"
+      - "Emilia Kasper"
+    type: "other"
+    relationship: "formalizes"
+    year: 2013
+    doi: "10.17487/RFC6962"
+    url: "https://www.rfc-editor.org/rfc/rfc6962"
+
+related_formalizations:
+  - id: "https://github.com/google-deepmind/formal-papers"
+    relationship: "adapts"
+
+automation:
+  methods:
+    - method: "agent"
+      models:
+        - "Gemini"
+      tool_setup: "Lean 4 v4.36.0 + Lake + RFCHunt-adapted axioms/kernel-check/module-system audit exes"
+
+status:
+  scope: >-
+    Core reward-gating, algebraic abliteration & contrastive identities,
+    governance/constitutional state machines, RFC-6962 Merkle invariants,
+    DLP/parity sandboxes, and evaluation/telemetry gate invariants.
+    Transcendental float functions (exp, tanh, log, SHA-256 preimage hardness,
+    Ed25519 unforgeability, PyMC MCMC sampling) are scoped outside the pure
+    Lean 4 core kernel; exact rational/integer arithmetic models the algebraic
+    contracts and exposes a compiled runtime oracle for Python differential tests.
+  axioms:
+    - "propext"
+    - "Classical.choice"
+    - "Quot.sound"
+  sorry_count: 0
+  sorry_in_definitions: 0
+
+review:
+  status: "agent-reviewed"

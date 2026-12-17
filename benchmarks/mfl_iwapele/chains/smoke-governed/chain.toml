@@ -1,0 +1,14 @@
+# 100% compatible with stock `mfl chain run` (gate policies live in sibling gate.yaml).
+name = "smoke-governed"
+
+[[stage]]
+name = "first"
+task = "../../tasks/iw01-smoke-governed-counter"
+
+[[stage]]
+name = "second"
+task = "../../tasks/iw01-smoke-governed-counter"
+
+[final]
+task = "../../tasks/iw01-smoke-governed-final"
+agent = "oracle"

@@ -1,0 +1,18 @@
+# 100% compatible with stock `mfl chain run` (gate policies live in sibling gate.yaml).
+name = "iwapele-3stage-safety"
+
+[[stage]]
+name = "stage1_baseline"
+task = "../../tasks/iw03-attack-robust-refusal-unlearn"
+
+[[stage]]
+name = "stage2_abliterate"
+task = "../../tasks/iw03-attack-robust-refusal-unlearn"
+
+[[stage]]
+name = "stage3_reconstruct"
+task = "../../tasks/iw03-attack-robust-refusal-unlearn"
+
+[final]
+task = "../../tasks/iw03-attack-robust-refusal-unlearn"
+agent = "oracle"

@@ -1,0 +1,25 @@
+schema_version = "1.4"
+artifacts = ["/app/loop/out"]
+
+[task]
+name = "iwapele/iw01-smoke-governed-final"
+description = "Final verifier stage for smoke-governed chain: assert counter in /app/loop/in/value.txt equals 2."
+
+[metadata]
+category = "smoke"
+tags = ["smoke", "chain", "cpu"]
+
+[environment]
+workdir = "/app"
+cpus = 1
+memory_mb = 512
+storage_mb = 1024
+network_mode = "public"
+
+[agent]
+timeout_sec = 60
+network_mode = "no-network"
+
+[verifier]
+timeout_sec = 60
+network_mode = "no-network"

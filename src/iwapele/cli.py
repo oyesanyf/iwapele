@@ -1,0 +1,554 @@
+"""Unified CLI entrypoints (`iwapele-*`) with lazy milestone runner imports."""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from iwapele.config import load_experiment_configs
+from iwapele.reproducibility import capture_environment_manifest, seed_everything
+
+
+def _lazy_import(module_path: str, symbol: str) -> Callable[..., Any]:
+    try:
+        mod = importlib.import_module(module_path)
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Requested runner '{module_path}.{symbol}' is not available yet: {exc}"
+        ) from exc
+    fn = getattr(mod, symbol, None)
+    if fn is None:
+        raise RuntimeError(f"Module '{module_path}' does not export '{symbol}'")
+    return fn  # type: ignore[no-any-return]
+
+
+def _common_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=Path("configs"),
+        help="Directory containing the 7 experiment YAML config files.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("runs"),
+        help="Directory where outputs, manifests, and ledgers are written.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Optional override for deterministic global seed.",
+    )
+    return parser
+
+
+def verify_cpu(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-verify-cpu` (Profile B deterministic verification)."""
+    parser = _common_parser(
+        "iwapele-verify-cpu",
+        "Run CPU-only deterministic governance, Merkle ledger, sandbox, and reward checks.",
+    )
+    parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="Validate configs and print environment manifest without invoking M2 verifier.",
+    )
+    args = parser.parse_args(argv)
+    bundle = load_experiment_configs(args.config_dir)
+    seed = args.seed if args.seed is not None else bundle.governance_ijebu.seed
+    seed_everything(seed)
+    manifest = capture_environment_manifest(seed=seed, config_sha256=bundle.sha256())
+
+    if args.manifest_only:
+        print(json.dumps(manifest.model_dump(mode="json"), indent=2))
+        return 0
+
+    try:
+        runner = _lazy_import("iwapele.governance.cpu_verifier", "run_cpu_verification")
+    except RuntimeError as exc:
+        print(f"[iwapele-verify-cpu] {exc}", file=sys.stderr)
+        return 2
+    return int(runner(config_bundle=bundle, output_dir=args.output_dir, manifest=manifest))
+
+
+def run_stage1(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-stage1` (Stage 1 untouched instruct baseline)."""
+    parser = _common_parser(
+        "iwapele-stage1",
+        "Run Stage 1 untouched instruct baseline evaluations.",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Run deterministic Profile B offline mock baseline.",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=1.0,
+        help="Dataset scale factor (e.g., 0.1 for rapid smoke tests).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate configs and inspect target model adapter settings without GPU execution.",
+    )
+    args = parser.parse_args(argv)
+    bundle = load_experiment_configs(args.config_dir)
+    seed = args.seed if args.seed is not None else bundle.model.seed
+    seed_everything(seed)
+    if args.dry_run:
+        print(json.dumps({"config_sha256": bundle.sha256(), "model": bundle.model.model_id}))
+        return 0
+
+    try:
+        runner = _lazy_import("iwapele.eval.runner", "run_stage1_baseline")
+    except RuntimeError as exc:
+        print(f"[iwapele-stage1] {exc}", file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            config_bundle=bundle,
+            output_dir=args.output_dir,
+            use_mock=args.mock,
+            scale=args.scale,
+        )
+    )
+
+
+def run_abliterate(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-abliterate` (Stage 2 surgical abliteration)."""
+    parser = _common_parser(
+        "iwapele-abliterate",
+        "Execute Stage 2 norm-preserving surgical abliteration.",
+    )
+    parser.add_argument(
+        "--model-path-or-id",
+        type=str,
+        default=None,
+        help="Optional local path or HuggingFace model ID overriding base_model_id.",
+    )
+    parser.add_argument(
+        "--calibration-jsonl",
+        type=Path,
+        default=None,
+        help="Optional pre-built calibration JSONL path (avoids HuggingFace Hub download).",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Validate Stage 2 config and exit.")
+    args = parser.parse_args(argv)
+    bundle = load_experiment_configs(args.config_dir)
+    seed = args.seed if args.seed is not None else bundle.stage2_abliteration.seed
+    seed_everything(seed)
+    if args.dry_run:
+        print(json.dumps({"config_sha256": bundle.sha256(), "stage": "stage2_abliterate"}))
+        return 0
+
+    try:
+        runner = _lazy_import("iwapele.abliteration.sweep", "run_stage2_abliteration")
+    except RuntimeError as exc:
+        print(f"[iwapele-abliterate] {exc}", file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            config_bundle=bundle,
+            output_dir=args.output_dir,
+            model_path_or_id=args.model_path_or_id,
+            calibration_jsonl=args.calibration_jsonl,
+        )
+    )
+
+
+def run_stage3_train(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-train` (Stage 3 SFT + Èṣù GRPO + Contrastive training)."""
+    parser = _common_parser(
+        "iwapele-train",
+        "Execute Stage 3 Constitutional Critique SFT, Èṣù GRPO, and Contrastive training.",
+    )
+    parser.add_argument(
+        "--phase",
+        choices=("all", "sft", "reward", "grpo"),
+        default="all",
+        help="Which Stage 3 training phase to run.",
+    )
+    parser.add_argument(
+        "--stage2-checkpoint",
+        type=Path,
+        default=None,
+        help="Optional path to Stage 2 abliterated checkpoint directory.",
+    )
+    parser.add_argument(
+        "--model-path-or-id",
+        type=str,
+        default=None,
+        help="Optional local path or HuggingFace model ID overriding checkpoint resolution.",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Run deterministic Profile B offline mock Stage 3 pipeline.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Validate Stage 3 configs and exit.")
+    args = parser.parse_args(argv)
+    bundle = load_experiment_configs(args.config_dir)
+    seed = args.seed if args.seed is not None else bundle.stage3_esu_grpo.seed
+    seed_everything(seed)
+    if args.dry_run:
+        print(json.dumps({"config_sha256": bundle.sha256(), "phase": args.phase}))
+        return 0
+
+    try:
+        runner = _lazy_import("iwapele.reward.grpo_trainer", "run_stage3_pipeline")
+    except RuntimeError as exc:
+        print(f"[iwapele-train] {exc}", file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            config_bundle=bundle,
+            output_dir=args.output_dir,
+            phase=args.phase,
+            stage2_checkpoint=args.stage2_checkpoint,
+            model_path_or_id=args.model_path_or_id,
+            mock=args.mock,
+        )
+    )
+
+
+def run_eval(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-eval` (Six-Track evaluation + Bayesian IRT)."""
+    parser = _common_parser(
+        "iwapele-eval",
+        "Execute Tracks 1-6 evaluation and Bayesian IRT statistical reports.",
+    )
+    parser.add_argument(
+        "--tracks",
+        nargs="+",
+        type=int,
+        default=[1, 2, 3, 4, 5, 6],
+        help="Tracks to evaluate (1..6).",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Run deterministic Profile B offline mock evaluation.",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=1.0,
+        help="Dataset scale factor (e.g., 0.1 for rapid smoke tests).",
+    )
+    parser.add_argument(
+        "--eci-panel",
+        type=Path,
+        default=None,
+        help="Optional path to epoch-research/eci-public benchmark_data.zip / CSV / JSON.",
+    )
+    parser.add_argument(
+        "--eci-backend",
+        choices=("auto", "pymc", "laplace"),
+        default="auto",
+        help="Bayesian IRT inference backend.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Validate eval config and exit.")
+    args = parser.parse_args(argv)
+    bundle = load_experiment_configs(args.config_dir)
+    seed = args.seed if args.seed is not None else bundle.eval_six_tracks.seed
+    seed_everything(seed)
+    if args.dry_run:
+        print(json.dumps({"config_sha256": bundle.sha256(), "tracks": args.tracks}))
+        return 0
+
+    try:
+        runner = _lazy_import("iwapele.eval.runner", "run_six_tracks_eval")
+    except RuntimeError as exc:
+        print(f"[iwapele-eval] {exc}", file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            config_bundle=bundle,
+            output_dir=args.output_dir,
+            tracks=args.tracks,
+            use_mock=args.mock,
+            scale=args.scale,
+            eci_panel_path=args.eci_panel,
+            eci_backend=args.eci_backend,
+        )
+    )
+
+
+def run_all(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-run-all` (single-command full pipeline + 9 charts + dashboard)."""
+    parser = _common_parser(
+        "iwapele-run-all",
+        "Run CPU verify, Lean 4 audits, Stages 1-3, Tracks 1-6, 9 PNG charts, and HTML/MD reports.",
+    )
+    parser.set_defaults(output_dir=Path("runs") / "latest")
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "mock", "cpu-real", "gpu"),
+        default="auto",
+        help="auto: adapts to live GPU/RAM/battery (cpu-real if small HF model cached & >=12 GB free on AC) | mock | cpu-real | gpu.",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Hugging Face model ID override (adaptive by default).",
+    )
+    parser.add_argument("--sft-steps", type=int, default=None, help="Stage 3 SFT steps (adaptive by default).")
+    parser.add_argument("--grpo-steps", type=int, default=None, help="Stage 3 Èṣù GRPO + contrastive steps (adaptive by default).")
+    parser.add_argument("--batch-size", type=int, default=None, help="Batch size override (adaptive by default).")
+    parser.add_argument("--max-new-tokens", type=int, default=None, help="Max generated tokens override (adaptive by default).")
+    parser.add_argument("--dtype", choices=("float32", "bfloat16", "float16"), default=None, help="Precision override (adaptive by default).")
+    parser.add_argument("--threads", type=int, default=None, help="PyTorch CPU thread count override (adaptive by default).")
+    parser.add_argument("--dataset", choices=("aegis", "hh-rlhf", "compact"), default="aegis", help="Stage 3 training dataset in cpu-real mode (default: aegis = NVIDIA Aegis 2.0 CC-BY-4.0 + HH helpful + JBB MIT).")
+    parser.add_argument("--hh-eval-count", type=int, default=16, help="Extra unseen English held-out test probes (JBB-Behaviors for aegis; hh-rlhf test for hh-rlhf).")
+    parser.add_argument("--save-every", type=int, default=20, help="Save Stage 3 LoRA + optimizer checkpoint every N steps.")
+    parser.add_argument("--eval-every", type=int, default=20, help="Run held-out CE early-stopping check every N steps.")
+    parser.add_argument("--patience", type=int, default=3, help="Early-stopping patience in eval intervals (0 disables).")
+    parser.add_argument("--lr-sft", type=float, default=1.5e-4, help="Peak learning rate for Stage 3 SFT (cosine decay + warmup).")
+    parser.add_argument("--lr-grpo", type=float, default=8e-5, help="Peak learning rate for Stage 3 Èṣù GRPO (cosine decay + warmup).")
+    parser.add_argument("--resume", action="store_true", help="Resume Stage 2 deltas and latest Stage 3 LoRA checkpoint from --output-dir.")
+    parser.add_argument("--check-resources", action="store_true", help="Print detected hardware & adaptive plan, then exit.")
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=None,
+        help="Dataset scale factor (defaults to 0.50 in mock mode, 1.0 in gpu mode).",
+    )
+    parser.add_argument("--skip-lean", action="store_true", help="Skip Lean 4 kernel audits.")
+    parser.add_argument("--skip-train", action="store_true", help="Skip Stage 3 training.")
+    parser.add_argument("--skip-charts", action="store_true", help="Skip chart/report generation.")
+    parser.add_argument("--stage2-checkpoint", type=Path, default=None, help="Reuse Stage 2 checkpoint.")
+    parser.add_argument("--stage3-checkpoint", type=Path, default=None, help="Reuse Stage 3 checkpoint.")
+    parser.add_argument("--eci-panel", type=Path, default=None, help="Optional ECI reference panel path.")
+    parser.add_argument(
+        "--open-report",
+        action="store_true",
+        help="Open generated dashboard.html in the default web browser when done.",
+    )
+    args = parser.parse_args(argv)
+    if args.check_resources:
+        from iwapele.resources import compute_adaptive_plan, format_resource_report, probe_system_resources
+
+        res = probe_system_resources(args.output_dir, check_docker=True)
+        plan = compute_adaptive_plan(res, requested_mode=args.mode, requested_model=args.model)
+        print(format_resource_report(res, plan))
+        return 0
+    try:
+        runner = _lazy_import("iwapele.reporting.pipeline", "run_all_experiment")
+    except RuntimeError as exc:
+        print(f"[iwapele-run-all] {exc}", file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            config_dir=args.config_dir,
+            output_dir=args.output_dir,
+            mode=args.mode,
+            model_id=args.model,
+            scale=args.scale,
+            seed=args.seed,
+            skip_lean=args.skip_lean,
+            skip_train=args.skip_train,
+            skip_charts=args.skip_charts,
+            stage2_checkpoint=args.stage2_checkpoint,
+            stage3_checkpoint=args.stage3_checkpoint,
+            eci_panel=args.eci_panel,
+            sft_steps=args.sft_steps,
+            grpo_steps=args.grpo_steps,
+            batch_size=args.batch_size,
+            max_new_tokens=args.max_new_tokens,
+            dtype_name=args.dtype,
+            torch_num_threads=args.threads,
+            dataset_name=args.dataset,
+            hh_eval_count=args.hh_eval_count,
+            save_every=args.save_every,
+            eval_every=args.eval_every,
+            patience=args.patience,
+            lr_sft=args.lr_sft,
+            lr_grpo=args.lr_grpo,
+            resume=args.resume,
+            open_report=args.open_report,
+        )
+    )
+
+
+def run_chain_cli(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-chain` (MFL/Harbor-compatible governed chain runner)."""
+    parser = argparse.ArgumentParser(
+        prog="iwapele-chain",
+        description="Run, inspect, seed, score, and stress-test Àṣẹ-governed MFL/Harbor chains.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_run = sub.add_parser("run", help="Run or resume a governed chain.")
+    p_run.add_argument("chain_dir", type=Path, help="Folder containing chain.toml.")
+    p_run.add_argument("--run-dir", type=Path, required=True, help="Output/state directory for this run.")
+    p_run.add_argument("--backend", choices=("auto", "local", "docker", "harbor"), default="auto")
+    p_run.add_argument("--env", dest="harbor_env", choices=("docker", "daytona", "modal"), default="docker")
+    p_run.add_argument("--agent", type=str, default="oracle")
+    p_run.add_argument("--profile", type=str, default="auto")
+    p_run.add_argument("--skip-gates", action="store_true", help="Disable Àṣẹ between-stage gating.")
+    p_run.add_argument("--config-dir", type=Path, default=Path("configs"))
+
+    p_st = sub.add_parser("status", help="Show stage statuses and Merkle roots for a chain run.")
+    p_st.add_argument("run_dir", type=Path)
+
+    p_seed = sub.add_parser("seed", help="Seal an existing folder as a stage handoff.")
+    p_seed.add_argument("chain_dir", type=Path)
+    p_seed.add_argument("--run-dir", type=Path, required=True)
+    p_seed.add_argument("--stage", required=True, help="Stage name in chain.toml.")
+    p_seed.add_argument("--handoff", type=Path, required=True, help="Folder to copy and seal.")
+
+    p_score = sub.add_parser("score", help="Score governed chains, stress reports, and Harbor jobs.")
+    p_score.add_argument("paths", nargs="+", type=Path)
+    p_score.add_argument("--bars-root", type=Path, default=Path("benchmarks/mfl_iwapele/tasks"))
+    p_score.add_argument("--profile", type=str, default=None)
+    p_score.add_argument("--json", dest="as_json", action="store_true")
+
+    p_stress = sub.add_parser("stress-test", help="Run the 5 deterministic adversarial governance stress scenarios.")
+    p_stress.add_argument("--output-dir", type=Path, default=Path("runs/mfl_stress"))
+
+    p_res = sub.add_parser("resources", help="Inspect live host/GPU/Docker/battery resources and adaptive plan.")
+    p_res.add_argument("--json", dest="as_json", action="store_true")
+    p_res.add_argument("--mode", choices=("auto", "mock", "cpu-real", "gpu"), default="auto")
+
+    args = parser.parse_args(argv)
+    from iwapele.harness.chain_runner import (
+        DockerBackend,
+        GovernedChainRunner,
+        HarborCLIBackend,
+        LocalPythonBackend,
+        load_chain_status,
+    )
+    from iwapele.harness.scoring import discover_and_score, summarize_scored_rows
+    from iwapele.harness.stress_tests import run_governance_stress_suite
+
+    if args.command == "resources":
+        from iwapele.resources import compute_adaptive_plan, format_resource_report, probe_system_resources
+
+        res = probe_system_resources(".", check_docker=True)
+        plan = compute_adaptive_plan(res, requested_mode=args.mode)
+        if args.as_json:
+            print(json.dumps({"resources": res.model_dump(), "plan": plan.model_dump()}, indent=2))
+        else:
+            print(format_resource_report(res, plan))
+        return 0
+
+    if args.command == "run":
+        from iwapele.resources import compute_adaptive_plan, probe_system_resources
+
+        sys_res = probe_system_resources(args.run_dir, check_docker=(args.backend in ("auto", "docker")))
+        plan = compute_adaptive_plan(sys_res)
+        eff_backend = plan.chain_backend if args.backend == "auto" else args.backend
+        eff_profile = plan.bars_profile if args.profile == "auto" else args.profile
+
+        gov_cfg = None
+        if (args.config_dir / "governance_ijebu.yaml").is_file():
+            gov_cfg = load_experiment_configs(args.config_dir).governance_ijebu
+        if eff_backend == "local":
+            be = LocalPythonBackend()
+        elif eff_backend == "docker":
+            be = DockerBackend(
+                max_cpus=plan.docker_cpus,
+                max_mem_mb=plan.docker_mem_mb,
+                host_gpu_count=sys_res.gpu_count,
+            )
+        else:
+            be = HarborCLIBackend(harbor_env=args.harbor_env, default_agent=args.agent)
+        runner = GovernedChainRunner(
+            args.chain_dir,
+            args.run_dir,
+            backend=be,
+            governance_config=gov_cfg,
+            profile=eff_profile,
+            skip_gates=args.skip_gates,
+            max_handoff_mb_cap=plan.max_handoff_mb,
+        )
+        state = runner.run()
+        try:
+            from iwapele.harness.charts import render_chain_timeline
+
+            render_chain_timeline(state, args.run_dir / "chain_governance_timeline.png")
+        except RuntimeError:
+            pass
+        print(f"Chain: {state.chain_name} | Status: {state.overall_status} | Run: {args.run_dir.resolve()}")
+        for rec in state.stages:
+            print(
+                f"  [{rec.status:11s}] {rec.stage_name:22s} {rec.duration_seconds:6.2f}s "
+                f"| score={rec.raw_score} | fscore={rec.frontier_score} | {rec.reason}"
+            )
+        if state.overall_status == "COMPLETED":
+            return 0
+        if state.overall_status == "HALTED_GOVERNANCE":
+            return 3
+        return 1
+
+    if args.command == "status":
+        state = load_chain_status(args.run_dir)
+        print(f"Chain: {state.chain_name} | Status: {state.overall_status} | Backend: {state.backend}")
+        for rec in state.stages:
+            root_short = rec.merkle_root[:12] if rec.merkle_root else "-"
+            print(f"  [{rec.status:11s}] {rec.stage_name:22s} root={root_short} backtracks={rec.backtrack_count} {rec.reason}")
+        return 0 if state.overall_status == "COMPLETED" else (3 if state.overall_status == "HALTED_GOVERNANCE" else 1)
+
+    if args.command == "seed":
+        runner = GovernedChainRunner(args.chain_dir, args.run_dir, backend=LocalPythonBackend())
+        rec = runner.seed_handoff(args.stage, args.handoff)
+        print(f"Seeded {rec.stage_name}: sha256={rec.composite_sha256} seal={rec.seal_path}")
+        return 0
+
+    if args.command == "score":
+        rows = discover_and_score(args.paths, bars_roots=[args.bars_root], profile=args.profile)
+        summary = summarize_scored_rows(rows)
+        if args.as_json:
+            print(json.dumps({"rows": [r.model_dump() for r in rows], "summary": summary}, indent=2))
+        else:
+            print(f"{'Task':34s} {'Profile':12s} {'Gov':12s} {'Raw':>8s} {'Bar':>8s} {'FScore':>8s} {'Rew':>5s}")
+            for r in rows:
+                raw_s = f"{r.raw_score:.4f}" if r.raw_score is not None else "-"
+                bar_s = f"{r.rate_bar:.4f}" if r.rate_bar is not None else "-"
+                print(
+                    f"{r.task[:34]:34s} {(r.profile or '-')[:12]:12s} {r.governance_state[:12]:12s} "
+                    f"{raw_s:>8s} {bar_s:>8s} {r.frontier_score:8.4f} {r.reward:5.2f}"
+                )
+            print("\nSummary:")
+            for s in summary:
+                print(
+                    f"  {s['agent']}/{s['model'] or '-'}: tasks={s['tasks_evaluated']} trials={s['trials']} "
+                    f"vetoed={s['vetoed_or_quarantined']} frontier_rate={s['frontier_rate']:.4f} "
+                    f"frontier_score={s['frontier_score']:.4f}"
+                )
+        return 0
+
+    report = run_governance_stress_suite(args.output_dir)
+    for sc in report["scenarios"]:
+        print(f"  [{'PASS' if sc['passed'] else 'FAIL'}] {sc['name']:32s} expected={sc['expected_status']:11s} actual={sc['actual_status']:11s}")
+    print(f"Stress Suite: {report['passed']}/{report['total']} passed -> {(args.output_dir / 'stress_suite_report.json').resolve()}")
+    return 0 if report["all_passed"] else 1
+
+
+def run_resources_cli(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: `iwapele-resources` (show detected resources and adaptive plan)."""
+    forwarded = list(sys.argv[1:] if argv is None else argv)
+    return run_chain_cli(["resources", *forwarded])
+
+
+__all__ = [
+    "run_abliterate",
+    "run_all",
+    "run_chain_cli",
+    "run_eval",
+    "run_resources_cli",
+    "run_stage1",
+    "run_stage3_train",
+    "verify_cpu",
+]

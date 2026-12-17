@@ -1,0 +1,50 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[codz]
+*$py.class
+
+# Packaging / editable installs
+*.egg-info/
+.installed.cfg
+*.egg
+build/
+dist/
+
+# Virtual environments & local env secrets
+.env
+.env.*
+.venv/
+venv/
+ENV/
+
+# Testing & tooling caches
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Experiment outputs & binary model/optimizer artifacts (multi-GB)
+runs/
+*.safetensors
+*.safetensors.index.json
+*.pt
+*.pth
+*.bin
+*.ckpt
+*.gguf
+*.onnx
+
+# Lean 4 build cache (keep lean-toolchain, lakefile.*, and lake-manifest.json)
+formal/lean4/.lake/
+*.olean
+*.ilean
+*.trace
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
