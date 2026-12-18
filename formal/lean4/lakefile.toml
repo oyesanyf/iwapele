@@ -20,6 +20,7 @@ roots = [
   "MerkleLedgerInvariants",
   "SandboxParityInvariants",
   "EvaluationStatsInvariants",
+  "RecursiveDefenseInvariants",
 ]
 
 # Axiom-allowlist & duplicate-declaration audit (`propext`, `Classical.choice`, `Quot.sound` only).

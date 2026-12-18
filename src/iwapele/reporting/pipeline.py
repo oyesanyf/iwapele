@@ -68,6 +68,7 @@ def _run_lean4_audits(repo_root: Path, output_path: Path) -> tuple[str, str]:
                 "MerkleLedgerInvariants",
                 "SandboxParityInvariants",
                 "EvaluationStatsInvariants",
+                "RecursiveDefenseInvariants",
             ],
         ),
     ]

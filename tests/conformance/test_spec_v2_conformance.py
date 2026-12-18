@@ -40,6 +40,7 @@ FORBIDDEN_CONTROL_PLANE_PREFIXES = (
     "iwapele.reward",
     "iwapele.alignment",
     "iwapele.mech_interp",
+    "iwapele.defense",
 )
 
 

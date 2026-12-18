@@ -761,7 +761,7 @@ def _run_lean_checks(repo_root: Path) -> int:
         [lake, "exe", "axioms"],
         [lake, "exe", "kernel-check", "--forbid-new-axioms"],
         [lake, "exe", "module-system"],
-        [lake, "env", checker, "Iwapele", "EsuRewardInvariants", "IjebuGovernanceInvariants"],
+        [lake, "env", checker, "Iwapele", "EsuRewardInvariants", "IjebuGovernanceInvariants", "RecursiveDefenseInvariants"],
     ]
     for cmd in cmds:
         proc = subprocess.run(cmd, cwd=str(lean_dir), env=env)
@@ -781,6 +781,7 @@ def _run_pytest_checks(repo_root: Path, *, all_tests: bool) -> int:
             "tests/unit/test_spec_v2_registry.py",
             "tests/unit/test_spec_v2_reward_and_stats.py",
             "tests/unit/test_mech_interp_tiers123.py",
+            "tests/unit/test_recursive_self_defense.py",
             "tests/unit/test_esu_reward_invariants.py",
             "tests/unit/test_config.py",
         ]
@@ -815,6 +816,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --train --mode cpu-real --mi 12 --output-dir runs/my_run   # Train then immediately run MI-01..08\n"
         "  iwapele --compare --model google/gemma-4-12B-it --seeds 42 101 2026 --dry-run\n"
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
+        "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
+        "  iwapele --defend neural --run-dir runs/real_qwen3_4b_80_aegis --max-depth 4 --threads 4\n"
         "  iwapele --all --mode mock                           # Full verification + mock training end-to-end\n"
     )
     parser = argparse.ArgumentParser(
@@ -837,6 +840,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     act.add_argument("--train", action="store_true", help="Run full Stage 1->2->3->Eval->Charts experiment pipeline.")
     act.add_argument("--mi", choices=("static", "1", "12", "123"), default=None, help="Run mechanistic interpretability tiers on --run-dir.")
     act.add_argument("--compare", action="store_true", help="Run multi-seed matched Condition D vs. C (GPU Gemma-4-12B or aegis-real).")
+    act.add_argument("--defend", nargs="?", const="sim", choices=("sim", "neural", "all"), default=None, help="Run Recursive Self-Defense: sim (control-plane RSD-01..08), neural (live gated hooks on --run-dir), or all.")
 
     # Shared configuration flags
     cfg = parser.add_argument_group("Options")
@@ -881,6 +885,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--eci-panel", type=Path, default=None)
     cfg.add_argument("--resume", action="store_true")
     cfg.add_argument("--open-report", action="store_true")
+    cfg.add_argument("--max-depth", type=int, default=4, help="Max recursion depth for --defend (default: 4).")
+    cfg.add_argument("--max-kl", type=float, default=0.05, help="Max benign canary KL (nats) for --defend neural (default: 0.05).")
+    cfg.add_argument("--max-benign-shift", type=float, default=0.25, help="Max benign logit-diff shift for --defend neural (default: 0.25).")
+    cfg.add_argument("--target-margin", type=float, default=8.0, help="Target harmful logit-diff for --defend neural (default: 8.0).")
+    cfg.add_argument("--gate-mode", choices=("gated", "unconditional"), default="gated", help="Steering hook gate mode for --defend neural.")
+    cfg.add_argument("--skip-gen-eval", action="store_true", help="Skip held-out generation eval inside --defend neural.")
 
     if not raw_argv:
         parser.print_help()
@@ -900,6 +910,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.train,
             args.mi is not None,
             args.compare,
+            args.defend is not None,
         ]
     )
     if not any_action:
@@ -917,6 +928,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     do_train = args.train or args.all
     do_mi = args.mi is not None
     do_compare = args.compare
+    do_defend = args.defend is not None
 
     steps: list[tuple[str, str, Callable[[], int]]] = []
     if do_resources:
@@ -1043,6 +1055,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.dry_run:
             c_cmd.append("--dry-run")
         steps.append(("compare", " ".join(c_cmd), lambda cmd=c_cmd: int(subprocess.run(cmd, cwd=str(repo_root)).returncode)))
+
+    if do_defend:
+        assert args.defend is not None
+        def_mode = args.defend
+        def_run = args.run_dir or (train_out if do_train else None)
+        def_out = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/defense")
+
+        def _invoke_defend(m: str = def_mode, rd: Path | None = def_run, od: Path = def_out) -> int:
+            from iwapele.defense import run_defense_suite
+
+            rep = run_defense_suite(
+                mode=m,
+                run_dir=rd,
+                output_dir=od,
+                max_depth=args.max_depth,
+                max_benign_kl=args.max_kl,
+                max_benign_logit_shift=args.max_benign_shift,
+                target_harm_logit_diff=args.target_margin,
+                gate_mode=args.gate_mode,
+                max_pairs=args.max_pairs if args.max_pairs is not None else 8,
+                batch_size=args.batch_size if args.batch_size is not None else 4,
+                max_new_tokens=args.max_new_tokens if args.max_new_tokens is not None else 24,
+                threads=args.threads,
+                device=args.device,
+                dtype_name=args.dtype,
+                seed=args.seed if args.seed is not None else 42,
+                skip_generation_eval=args.skip_gen_eval,
+            )
+            ok = bool(rep["control_plane_suite"]["all_passed"])
+            if rep.get("neural") is not None:
+                ok = ok and bool(rep["neural"]["rollback_exact"])
+            return 0 if ok else 1
+
+        steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, run_dir={def_run}, out={def_out}, depth={args.max_depth})", _invoke_defend))
 
     print(f"=== iwapele unified runner ({len(steps)} step{'s' if len(steps) != 1 else ''}) ===", flush=True)
     if args.dry_run:

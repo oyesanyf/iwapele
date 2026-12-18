@@ -32,7 +32,8 @@ def iwapeleRootModules : Array Name := #[
   `IjebuGovernanceInvariants,
   `MerkleLedgerInvariants,
   `SandboxParityInvariants,
-  `EvaluationStatsInvariants
+  `EvaluationStatsInvariants,
+  `RecursiveDefenseInvariants
 ]
 
 def declOwningMod (env : Environment) (declName : Name) : Name :=

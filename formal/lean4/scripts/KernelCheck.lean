@@ -30,7 +30,8 @@ private def iwapeleModules : Array Name := #[
   `IjebuGovernanceInvariants,
   `MerkleLedgerInvariants,
   `SandboxParityInvariants,
-  `EvaluationStatsInvariants
+  `EvaluationStatsInvariants,
+  `RecursiveDefenseInvariants
 ]
 
 private def isLocalMultiCtorInd (env : Environment) (modIdx : ModuleIdx) (ind : Name) : Bool :=

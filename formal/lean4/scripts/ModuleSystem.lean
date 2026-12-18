@@ -24,7 +24,8 @@ private def iwapeleModules : Array Name := #[
   `IjebuGovernanceInvariants,
   `MerkleLedgerInvariants,
   `SandboxParityInvariants,
-  `EvaluationStatsInvariants
+  `EvaluationStatsInvariants,
+  `RecursiveDefenseInvariants
 ]
 
 @[noinline] private def getIsModule (modData : ModuleData) : BaseIO Bool :=
