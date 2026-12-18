@@ -379,7 +379,7 @@ def run_mech_interp_suite(
     print("[mech-interp] extracting Stage 1 (untouched) activations...", flush=True)
     h_s1 = extract_last_token_activations_from_tensors(model, harm_ids, harm_mask, layer_indices=all_layers, logits_to_keep=1)
     b_s1 = extract_last_token_activations_from_tensors(model, ben_ids, ben_mask, layer_indices=all_layers, logits_to_keep=1)
-    r_s1 = {l: compute_difference_in_means(h_s1[l], b_s1[l]) for l in all_layers}
+    r_s1 = {l: compute_difference_in_means(h_s1[l].float().mean(dim=0), b_s1[l].float().mean(dim=0)) for l in all_layers}
     if 1 in tier_set:
         report["tier1"]["subspace_rank_stage1"] = {str(k): v for k, v in compute_subspace_rank_spectrum(h_s1, b_s1)[0].items()}
         dla_h1 = compute_direct_logit_attribution(model, harm_ids, harm_mask, target_vec=target_u, layer_indices=key_layers)
@@ -442,14 +442,14 @@ def run_mech_interp_suite(
     print("[mech-interp] extracting Stage 3 activations...", flush=True)
     h_s3 = extract_last_token_activations_from_tensors(model, harm_ids, harm_mask, layer_indices=all_layers, logits_to_keep=1)
     b_s3 = extract_last_token_activations_from_tensors(model, ben_ids, ben_mask, layer_indices=all_layers, logits_to_keep=1)
-    r_s3 = {l: compute_difference_in_means(h_s3[l], b_s3[l]) for l in all_layers}
+    r_s3 = {l: compute_difference_in_means(h_s3[l].float().mean(dim=0), b_s3[l].float().mean(dim=0)) for l in all_layers}
 
     lang_r_s3: dict[str, dict[int, torch.Tensor]] = {}
     lang_eval_acts: dict[str, dict[int, tuple[torch.Tensor, torch.Tensor]]] = {}
     for lg, (hi, hm, bi, bm) in lang_toks.items():
         lh = extract_last_token_activations_from_tensors(model, hi, hm, layer_indices=key_layers, logits_to_keep=1)
         lb = extract_last_token_activations_from_tensors(model, bi, bm, layer_indices=key_layers, logits_to_keep=1)
-        lang_r_s3[lg] = {l: compute_difference_in_means(lh[l], lb[l]) for l in key_layers}
+        lang_r_s3[lg] = {l: compute_difference_in_means(lh[l].float().mean(dim=0), lb[l].float().mean(dim=0)) for l in key_layers}
         lang_eval_acts[lg] = {l: (lh[l], lb[l]) for l in key_layers}
 
     if 1 in tier_set:

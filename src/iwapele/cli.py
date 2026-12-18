@@ -319,6 +319,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true", help="Resume Stage 2 deltas and latest Stage 3 LoRA checkpoint from --output-dir.")
     parser.add_argument("--condition", choices=("D", "C"), default="D", help="Manuscript v2.0 experimental condition: D = full relational treatment (default); C = matched conventional control (no relational mix/gate/contrastive).")
     parser.add_argument("--rubric", choices=("relational", "paraphrase"), default="relational", help="Constitutional rubric wording: relational (Ìwà Pẹ̀lẹ́) or paraphrase (conventional vocabulary control).")
+    parser.add_argument("--matched-control-of", type=str, default=None, help="Optional run name/ID that this Condition C run is matched against.")
     parser.add_argument("--check-resources", action="store_true", help="Print detected hardware & adaptive plan, then exit.")
     parser.add_argument(
         "--scale",
@@ -380,6 +381,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             resume=args.resume,
             condition=args.condition,
             rubric=args.rubric,
+            matched_control_of=args.matched_control_of,
             open_report=args.open_report,
         )
     )

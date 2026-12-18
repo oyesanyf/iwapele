@@ -291,6 +291,7 @@ def run_all_experiment(
     resume: bool = False,
     condition: str = "D",
     rubric: str = "relational",
+    matched_control_of: str | None = None,
     open_report: bool = False,
     repo_root: str | Path | None = None,
 ) -> int:
@@ -407,6 +408,7 @@ def run_all_experiment(
             resume=resume,
             condition=condition,
             rubric=rubric,
+            matched_control_of=matched_control_of,
         )
         summary["system_resources"] = sys_res.model_dump()
         summary["adaptive_plan"] = plan.model_dump()
@@ -486,6 +488,9 @@ def run_all_experiment(
             phase="all",
             stage2_checkpoint=resolved_s2_ckpt if resolved_mode == "gpu" else None,
             mock=(resolved_mode == "mock"),
+            condition=condition,
+            rubric=rubric,
+            matched_control_of=matched_control_of,
         )
         resolved_s3_ckpt = out_root / "stage3" / bundle.stage3_esu_grpo.output_checkpoint_name
         _record(

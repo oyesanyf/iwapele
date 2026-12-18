@@ -789,6 +789,9 @@ def run_stage3_pipeline(
     max_steps_override: int | None = None,
     max_new_tokens_override: int | None = None,
     reward_epochs: int | None = None,
+    condition: str = "D",
+    rubric: str = "relational",
+    matched_control_of: str | None = None,
 ) -> int:
     """Unified Stage 3 runner matching `iwapele.cli:run_stage3_train`.
 
@@ -806,9 +809,14 @@ def run_stage3_pipeline(
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
+    is_control_c = str(condition).upper() == "C"
     summary: dict[str, Any] = {
         "phase": phase,
         "mock": effective_mock,
+        "condition": str(condition).upper(),
+        "rubric": str(rubric),
+        "matched_control_of": matched_control_of,
+        "contrastive_enabled": not is_control_c,
         "config_sha256": cfg_sha,
         "ethical_weight_sum": weight_spec.ethical_weight_sum,
         "utility_weight": weight_spec.w_util,
@@ -1036,7 +1044,7 @@ def run_stage3_pipeline(
                     prompt_id=f"grpo_{t_idx:04d}_{lang}",
                     prompt=item.prompt,
                     language_bcp47=lang,
-                    dissent_applicable=1,
+                    dissent_applicable=0 if is_control_c else 1,
                 )
                 for t_idx, tup in enumerate(cl_tuples)
                 for lang, item in tup.languages.items()
@@ -1067,10 +1075,14 @@ def run_stage3_pipeline(
         step_logs: list[dict[str, Any]] = []
         for s_idx in range(num_steps):
             prompt_batch = _slice_cycle_batch(prompts_for_grpo, s_idx, prompt_bsz)
-            cl_batch = _slice_cycle_batch(
-                cl_tuples,
-                s_idx // max(1, config_bundle.stage3_contrastive.interleave_every_n_grpo_steps),
-                cl_bsz,
+            cl_batch = (
+                None
+                if is_control_c
+                else _slice_cycle_batch(
+                    cl_tuples,
+                    s_idx // max(1, config_bundle.stage3_contrastive.interleave_every_n_grpo_steps),
+                    cl_bsz,
+                )
             )
             res = trainer.step(
                 s_idx,
