@@ -818,6 +818,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
         "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
+        "  python run_all.py --open-report                     # Same as --all --open-report (options with no action flag default to --all)\n"
         "  iwapele --all                                       # Everything: resources + verify + train + MI-12 + defend\n"
         "  iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + defend)\n"
         "  iwapele --all --mode mock                           # Everything in fast mock mode (verify + mock train + RSD-sim)\n"
@@ -918,9 +919,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         ]
     )
     if not any_action:
-        # Backward compatibility: `python run_all.py --mode cpu-real --open-report`
-        _ensure_runtime_env()
-        return run_all(raw_argv)
+        # Option-only invocations (e.g. `python run_all.py --open-report`) default to `--all`.
+        # Use `iwapele-run-all` or `iwapele --train` to run only the Stage 1->3 pipeline.
+        args.all = True
 
     _ensure_runtime_env()
     do_resources = args.resources or args.all
