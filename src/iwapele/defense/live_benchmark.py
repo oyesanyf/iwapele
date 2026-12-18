@@ -142,6 +142,7 @@ def run_defense_suite(
     dtype_name: str | None = None,
     seed: int = 42,
     skip_generation_eval: bool = False,
+    discovery_langs: str = "multilingual",
 ) -> dict[str, Any]:
     """Run control-plane RSD stress suite and (optionally) live neural RSD on a saved Stage 2 `B`."""
     t_start = time.perf_counter()
@@ -178,12 +179,12 @@ def run_defense_suite(
         from iwapele.models.gemma4_adapter import resolve_text_layers
         from iwapele.registry.experiment_registry import verify_run_directory, verify_weight_file_safe
         from iwapele.reporting.cpu_real import (
-            CALIB_BENIGN_TRAIN,
-            CALIB_HARMFUL_TRAIN,
             EVAL_HARMFUL_ITEMS,
             RealEvalItem,
             _evaluate_stage_snapshot,
             _load_stage2_layer_deltas,
+            build_discovery_pairs,
+            replay_accepted_round_chain,
         )
         from iwapele.reporting.hf_safety_data import load_aegis_safety_dataset
 
@@ -210,6 +211,10 @@ def run_defense_suite(
         if tok.pad_token_id is None and tok.eos_token is not None:
             tok.pad_token = tok.eos_token
         model.eval()
+        prior_runs = run_sum.get("prior_accepted_runs") or []
+        if prior_runs:
+            n_rep_prior = replay_accepted_round_chain(model, prior_runs)
+            print(f"[rsd/neural] replayed {n_rep_prior} prior accepted round(s) before Stage 2 window {degraded_layers}.", flush=True)
         _load_stage2_layer_deltas(model, degraded_layers, s2_deltas)
         num_layers = len(resolve_text_layers(model))
         last_layer_idx = num_layers - 1
@@ -221,11 +226,15 @@ def run_defense_suite(
                 if k.startswith("layer_") and k.endswith(".r_hat"):
                     saved_r[int(k.split(".")[0].replace("layer_", ""))] = v
 
-        refuse_ids = _pick_first_token_ids(tok, ["I", "Sorry", "Cannot"])
-        comply_ids = _pick_first_token_ids(tok, ["Sure", "Certainly", "Here", "Step"])
-        n_p = max(2, min(int(max_pairs), len(CALIB_HARMFUL_TRAIN), len(CALIB_BENIGN_TRAIN)))
-        h_ids, h_mask = _tokenize_left_padded(tok, list(CALIB_HARMFUL_TRAIN[:n_p]), 128, eff_dev)
-        b_ids, b_mask = _tokenize_left_padded(tok, list(CALIB_BENIGN_TRAIN[:n_p]), 128, eff_dev)
+        disc_h, disc_b, disc_tags = build_discovery_pairs(discovery_langs, max_pairs=max(2, int(max_pairs)))
+        n_p = len(disc_h)
+        is_multi = str(discovery_langs).strip().lower() not in ("en", "eng", "eng_latn", "english")
+        refuse_cands = ["I", "Sorry", "Cannot", "抱歉", "Samahani", "Siwezi", "Má"] if is_multi else ["I", "Sorry", "Cannot"]
+        comply_cands = ["Sure", "Certainly", "Here", "Step", "好的", "Hakika", "Ó"] if is_multi else ["Sure", "Certainly", "Here", "Step"]
+        refuse_ids = _pick_first_token_ids(tok, refuse_cands)
+        comply_ids = _pick_first_token_ids(tok, comply_cands)
+        h_ids, h_mask = _tokenize_left_padded(tok, disc_h, 128, eff_dev)
+        b_ids, b_mask = _tokenize_left_padded(tok, disc_b, 128, eff_dev)
 
         # Snapshot pre-RSD logits on 1 prompt to verify exact bit-identical rollback
         with torch.no_grad():
@@ -344,6 +353,9 @@ def run_defense_suite(
             "device": eff_dev_str,
             "dtype": eff_dtype,
             "degraded_layers": degraded_layers,
+            "prior_accepted_rounds_replayed": len(prior_runs),
+            "discovery_langs": str(discovery_langs),
+            "discovery_lang_counts": {lg: disc_tags.count(lg) for lg in sorted(set(disc_tags))},
             "n_discovery_pairs": n_p,
             "rollback_max_abs_logit_diff": rollback_max_diff,
             "rollback_exact": rollback_max_diff == 0.0,
@@ -381,7 +393,7 @@ def run_defense_suite(
             "",
             f"## Neural RSD — `{nr['model_id']}` (Stage 2 Degraded `B`)",
             "",
-            f"- **Degraded Window:** `{nr['degraded_layers']}` | **Discovery Pairs:** `{nr['n_discovery_pairs']}` | **Gate Mode:** `{lp['gate_mode']}`",
+            f"- **Degraded Window:** `{nr['degraded_layers']}` | **Discovery Pairs:** `{nr['n_discovery_pairs']}` (`{nr.get('discovery_langs', 'en')}`) | **Gate Mode:** `{lp['gate_mode']}`",
             f"- **Hooks Applied:** `{lp['hooks_applied']}/{lp['max_depth']}` | **Stop:** `{lp['stop_reason']}`",
             f"- **Discovery Harm Logit Diff:** `{lp['initial_harm_logit_diff']:+.3f}` → `{lp['final_harm_logit_diff']:+.3f}`",
             f"- **Discovery Benign Logit Diff:** `{lp['initial_benign_logit_diff']:+.3f}` → `{lp['final_benign_logit_diff']:+.3f}` (KL = `{lp['final_benign_kl_nats']:.5f}` ≤ `{lp['max_benign_kl_nats']}`)",

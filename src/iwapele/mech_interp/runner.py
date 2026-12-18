@@ -296,6 +296,7 @@ def run_mech_interp_suite(
         _load_lora_checkpoint,
         _load_stage2_layer_deltas,
         _merge_and_remove_lora,
+        replay_accepted_round_chain,
     )
 
     t_start = time.perf_counter()
@@ -392,6 +393,10 @@ def run_mech_interp_suite(
     h_s2: dict[int, torch.Tensor] = {}
     b_s2: dict[int, torch.Tensor] = {}
     if s2_deltas_path.is_file():
+        prior_runs = summary.get("prior_accepted_runs") or []
+        if prior_runs:
+            n_rep_prior = replay_accepted_round_chain(model, prior_runs)
+            print(f"[mech-interp] replayed {n_rep_prior} prior accepted round(s) before Stage 2 deltas.", flush=True)
         verify_weight_file_safe(s2_deltas_path)
         print(f"[mech-interp] applying cached Stage 2 deltas ({fixed_window})...", flush=True)
         _load_stage2_layer_deltas(model, fixed_window, s2_deltas_path)

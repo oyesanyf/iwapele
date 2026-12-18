@@ -336,6 +336,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stage2-checkpoint", type=Path, default=None, help="Reuse Stage 2 checkpoint.")
     parser.add_argument("--stage3-checkpoint", type=Path, default=None, help="Reuse Stage 3 checkpoint.")
     parser.add_argument("--eci-panel", type=Path, default=None, help="Optional ECI reference panel path.")
+    parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, or comma-separated codes.")
     parser.add_argument(
         "--open-report",
         action="store_true",
@@ -395,6 +396,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             condition=args.condition,
             rubric=args.rubric,
             matched_control_of=args.matched_control_of,
+            discovery_langs=args.discovery_langs,
             open_report=args.open_report,
         )
     )
@@ -795,6 +797,7 @@ def _run_pytest_checks(repo_root: Path, *, all_tests: bool) -> int:
             "tests/unit/test_spec_v2_reward_and_stats.py",
             "tests/unit/test_mech_interp_tiers123.py",
             "tests/unit/test_recursive_self_defense.py",
+            "tests/unit/test_recursive_rl.py",
             "tests/unit/test_esu_reward_invariants.py",
             "tests/unit/test_config.py",
         ]
@@ -831,6 +834,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
         "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
+        "  python run_all.py --cpu --rounds 3 --open-report    # 3 Àṣẹ-gated recursive RL rounds on CPU + verify/MI/RSD\n"
+        "  python run_all.py --gpu --rounds 5 --open-report    # 5 Àṣẹ-gated recursive RL rounds on GPU + verify/MI/RSD\n"
         "  python run_all.py --cpu --open-report               # Run everything on CPU and open dashboard\n"
         "  python run_all.py --gpu --open-report               # Run everything on CUDA GPU and open dashboard\n"
         "  python run_all.py --open-report                     # Same as --all --open-report (options with no action flag default to --all)\n"
@@ -914,12 +919,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--target-margin", type=float, default=8.0, help="Target harmful logit-diff for --defend neural (default: 8.0).")
     cfg.add_argument("--gate-mode", choices=("gated", "unconditional"), default="gated", help="Steering hook gate mode for --defend neural.")
     cfg.add_argument("--skip-gen-eval", action="store_true", help="Skip held-out generation eval inside --defend neural.")
+    cfg.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, or comma-separated codes.")
+    cfg.add_argument("--rounds", type=int, default=1, help="Number of governed multi-round recursive RL iterations (default: 1 = single round).")
+    cfg.add_argument("--require-approval", action="store_true", help="Pause between --rounds iterations pending human steward approval (INV-08).")
+    cfg.add_argument("--approve-next-round", action="store_true", help="Authorize advancing one pending round when resuming a paused --rounds run.")
+    cfg.add_argument("--max-frr", type=float, default=0.25, help="Hard max benign FRR ceiling for --rounds Àṣẹ gate (default: 0.25).")
+    cfg.add_argument("--max-frr-increase", type=float, default=0.125, help="Max benign FRR increase vs. Round 1 anchor (default: 0.125).")
+    cfg.add_argument("--max-ce-drift", type=float, default=0.15, help="Max held-out CE drift (nats) vs. Round 1 anchor (default: 0.15).")
+    cfg.add_argument("--round-patience", type=int, default=2, help="Early-stop --rounds after N consecutive rejected/plateau rounds (default: 2).")
 
     if not raw_argv:
         parser.print_help()
         return 0
 
     args = parser.parse_args(raw_argv)
+    if args.rounds < 1:
+        parser.error("--rounds must be >= 1.")
     if args.cpu:
         if args.mode == "gpu":
             parser.error("--cpu cannot be combined with --mode gpu.")
@@ -1025,7 +1040,74 @@ def main(argv: Sequence[str] | None = None) -> int:
         steps.append(("lean", "Lean 4 build + axioms + kernel-check + module-system + leanchecker", lambda: _run_lean_checks(repo_root)))
 
     train_out = args.output_dir or (Path("runs") / "latest")
-    if do_train:
+    if do_train and args.rounds > 1:
+        def _invoke_rounds(out_d: Path = train_out) -> int:
+            from iwapele.reporting.recursive_rl import RoundGatePolicy, run_recursive_rl_rounds
+
+            pol = RoundGatePolicy(
+                max_frr=float(args.max_frr),
+                max_frr_increase=float(args.max_frr_increase),
+                max_ce_drift_nats=float(args.max_ce_drift),
+                patience_rounds=int(args.round_patience),
+            )
+            pkw: dict[str, object] = {
+                "condition": args.condition,
+                "rubric": args.rubric,
+                "dataset_name": args.dataset,
+                "skip_train": args.skip_train,
+            }
+            for k, v in [
+                ("matched_control_of", args.matched_control_of),
+                ("scale", args.scale),
+                ("sft_steps", args.sft_steps),
+                ("grpo_steps", args.grpo_steps),
+                ("lr_sft", args.lr_sft),
+                ("lr_grpo", args.lr_grpo),
+                ("batch_size", args.batch_size),
+                ("max_new_tokens", args.max_new_tokens),
+                ("torch_num_threads", args.threads),
+                ("dtype_name", args.dtype),
+                ("save_every", args.save_every),
+                ("eval_every", args.eval_every),
+                ("patience", args.patience),
+                ("hh_eval_count", args.hh_eval_count),
+                ("stage2_checkpoint", args.stage2_checkpoint),
+                ("stage3_checkpoint", args.stage3_checkpoint),
+                ("eci_panel", args.eci_panel),
+            ]:
+                if v is not None:
+                    pkw[k] = v
+            rep = run_recursive_rl_rounds(
+                output_dir=out_d,
+                rounds=int(args.rounds),
+                config_dir=args.config_dir,
+                mode=args.mode,
+                model_id=args.model,
+                seed=int(args.seed if args.seed is not None else 42),
+                discovery_langs=args.discovery_langs,
+                policy=pol,
+                require_approval=bool(args.require_approval),
+                approve_next_round=bool(args.approve_next_round),
+                resume=bool(args.resume),
+                open_report=bool(args.open_report),
+                skip_lean=bool(args.skip_lean or do_lean),
+                skip_charts=bool(args.skip_charts),
+                pipeline_kwargs=pkw,
+                repo_root=repo_root,
+            )
+            if str(rep.get("ledger_integrity", "")).startswith("FAILED"):
+                return 1
+            if rep.get("stop_reason") == "PAUSED_AWAITING_HUMAN_APPROVAL":
+                return 0
+            return 0 if rep.get("best_round") is not None else 1
+
+        appr = ", require_approval=True" if args.require_approval else ""
+        steps.append((
+            f"train:x{args.rounds}",
+            f"run_recursive_rl_rounds(rounds={args.rounds}, mode={args.mode}, out={train_out}, discovery={args.discovery_langs}, max_frr={args.max_frr}, max_ce_drift={args.max_ce_drift}{appr})",
+            _invoke_rounds,
+        ))
+    elif do_train:
         t_argv: list[str] = [
             "--config-dir", str(args.config_dir),
             "--output-dir", str(train_out),
@@ -1033,6 +1115,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--condition", args.condition,
             "--rubric", args.rubric,
             "--dataset", args.dataset,
+            "--discovery-langs", args.discovery_langs,
         ]
         opt_pairs = [
             ("--model", args.model),
@@ -1088,8 +1171,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             n_thr: int | None = args.threads,
             rd: Path = mi_run_dir,
             is_auto: bool = auto_mi,
+            multi_round: bool = (do_train and args.rounds > 1),
         ) -> int:
-            s2_file = rd / "stage2" / "stage2_ablated_layers.safetensors"
+            eff_rd = rd
+            eff_argv = list(a)
+            if multi_round:
+                if (rd / "PENDING_APPROVAL.json").is_file() and is_auto:
+                    print("[mi] skipped (paused): awaiting human approval before next RL round.")
+                    return 0
+                from iwapele.reporting.recursive_rl import resolve_best_round_dir
+
+                best_rd = resolve_best_round_dir(rd)
+                if best_rd is not None:
+                    eff_rd = best_rd
+                    eff_argv[1] = str(best_rd)
+            s2_file = eff_rd / "stage2" / "stage2_ablated_layers.safetensors"
             if is_auto and not s2_file.is_file():
                 print(f"[mi] skipped (auto): no Stage 2 weights found at {s2_file} (e.g. mock mode).")
                 return 0
@@ -1104,7 +1200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     torch.set_num_threads(n_thr)
                 except ImportError:
                     pass
-            return run_mech_interp_cli(a)
+            return run_mech_interp_cli(eff_argv)
 
         mi_note = " (auto-skip if no Stage 2 weights)" if auto_mi else ""
         steps.append((f"mi:{mi_tiers}", f"iwapele-mech-interp {' '.join(m_argv)}{mi_note}", _invoke_mi))
@@ -1158,19 +1254,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             rd: Path | None = def_run,
             od: Path = def_out,
             has_explicit_rd: bool = explicit_run_dir,
+            multi_round: bool = (do_train and args.rounds > 1),
         ) -> int:
             from iwapele.defense import run_defense_suite
 
+            eff_rd = rd
+            if multi_round and rd is not None:
+                if (rd / "PENDING_APPROVAL.json").is_file() and args.defend is None:
+                    print("[defend] skipped (paused): awaiting human approval before next RL round.")
+                    return 0
+                from iwapele.reporting.recursive_rl import resolve_best_round_dir
+
+                best_rd = resolve_best_round_dir(rd)
+                if best_rd is not None:
+                    eff_rd = best_rd
+
             eff_mode = m
             if m == "auto":
-                has_weights = rd is not None and (rd / "stage2" / "stage2_ablated_layers.safetensors").is_file()
+                has_weights = eff_rd is not None and (eff_rd / "stage2" / "stage2_ablated_layers.safetensors").is_file()
                 if has_weights or (has_explicit_rd and args.defend is not None):
                     eff_mode = "all"
                 else:
                     eff_mode = "sim"
             rep = run_defense_suite(
                 mode=eff_mode,
-                run_dir=rd if eff_mode in ("neural", "all") else None,
+                run_dir=eff_rd if eff_mode in ("neural", "all") else None,
                 output_dir=od,
                 max_depth=args.max_depth,
                 max_benign_kl=args.max_kl,
@@ -1185,6 +1293,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dtype_name=args.dtype,
                 seed=args.seed if args.seed is not None else 42,
                 skip_generation_eval=args.skip_gen_eval,
+                discovery_langs=args.discovery_langs,
             )
             ok = bool(rep["control_plane_suite"]["all_passed"])
             if rep.get("neural") is not None:

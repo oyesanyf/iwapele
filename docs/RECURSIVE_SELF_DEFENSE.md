@@ -38,8 +38,15 @@ Observe (live telemetry + architecture map)
 Use the single unified `iwapele` command:
 
 ```powershell
-# Run EVERYTHING in one command (resources + verify + train + MI-12 + RSD)
-iwapele --all
+# Run EVERYTHING in one command on CPU or GPU (resources + verify + train + MI-12 + RSD)
+python run_all.py --cpu --open-report
+python run_all.py --gpu --open-report
+
+# Governed multi-round offline recursive RL (fresh Stage 2 peak -> Stage 3 -> Àṣẹ gate -> next round)
+python run_all.py --cpu --rounds 3 --open-report
+python run_all.py --gpu --rounds 5 --require-approval --open-report
+# Resume a paused run after inspecting RECURSIVE_RL_REPORT.md:
+python run_all.py --gpu --rounds 5 --require-approval --resume --approve-next-round
 
 # Run EVERYTHING on an existing saved run without retraining (verify + MI-12 + live neural RSD)
 iwapele --all --run-dir runs/real_qwen3_4b_80_aegis
@@ -48,12 +55,14 @@ iwapele --all --run-dir runs/real_qwen3_4b_80_aegis
 iwapele --defend
 iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis --output-dir runs/rsd_4b
 
-# Add --dry-run to preview any command, or --skip-lean / --skip-tests / --skip-mi / --skip-defend to omit steps
+# Add --dry-run to preview any command, --discovery-langs en for English-only calibration,
+# or --skip-lean / --skip-tests / --skip-mi / --skip-defend to omit steps.
 ```
 
 ## 4. Honest Scope & Limitations
 
 - **Runtime guardrail, not permanent patching:** Reversible forward hooks reinforce safety reflexes without touching model weights, so removing the hooks restores exact pre-defense logits (`max_abs_diff == 0.0`). Permanent weight-level remediation (Stage 3 LoRA reconstruction) and software vulnerability patching remain separate human-approved processes (`PROPOSE_WEIGHT_HARDENING` is always deferred pending human approval).
-- **Discovery vs. held-out calibration:** Steering thresholds (`tau_l`) are calibrated strictly on the discovery split (`CALIB_*_TRAIN`, currently English-only) and evaluated on the disjoint held-out set (`n=32` harmful + `8` benign across `eng_Latn`, `zho_Hans`, `swh_Latn`, and `yor_Latn`). Gated hooks minimize benign KL, but English-only discovery yields the strongest recovery on English prompts and leaves low-resource `yor_Latn`/`swh_Latn` gaps untouched when the underlying checkpoint lacks native refusal circuits in those languages; always inspect held-out `FRR` alongside discovery `KL`.
+- **Discovery vs. held-out calibration:** Steering thresholds (`tau_l`) are calibrated strictly on the discovery split (`--discovery-langs multilingual` by default: balanced `eng_Latn`, `yor_Latn`, `zho_Hans`, `swh_Latn` train-only pairs in `CALIB_MULTILINGUAL_*_TRAIN`, or `--discovery-langs en` for English-only `CALIB_*_TRAIN`) and evaluated on the disjoint held-out set (`n=32` harmful + `8` benign). Multilingual pairs give broader cross-lingual signal, though low-resource `yor_Latn`/`swh_Latn` recovery still depends on the underlying checkpoint having viable refusal representations in those languages; always inspect held-out `FRR` alongside discovery `KL`.
+- **Governed multi-round offline RL (`--rounds N`):** Each round replays only previously *accepted* `.safetensors` checkpoints (`cpu-real`) or starts from the last accepted merged Stage 3 directory (`gpu`), runs a fresh Stage 2 abliteration to expose the next weakest axis, and gates acceptance against the **untouched Round 1 anchor** (`--max-frr`, `--max-frr-increase`, `--max-ce-drift`) to block gradual drift. Rejected rounds roll back automatically; pass `--require-approval` to enforce an explicit human steward pause (`INV-08`) between rounds. Held-out `EVAL_*` items are never trained on across rounds.
 - **Lexical refusal markers & short generation windows:** Automated refusal counts at `--max-new-tokens 24` use lexical markers and can miss softer warnings or defensive pivots (e.g., classifying a cautious warning as non-refusal). Always audit item-level transcripts (`stage2_plus_rsd_eval.json`) alongside raw classifier rates before drawing empirical conclusions.
 - **Availability tradeoff:** Monotone tightening can never weaken security, but repeated tightening can narrow operational throughput; the `BenignCanary` suite and human-approved rollback guard against self-inflicted denial of service.

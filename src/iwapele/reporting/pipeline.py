@@ -293,6 +293,8 @@ def run_all_experiment(
     condition: str = "D",
     rubric: str = "relational",
     matched_control_of: str | None = None,
+    prior_accepted_runs: list[str] | tuple[str, ...] | None = None,
+    discovery_langs: str = "en",
     open_report: bool = False,
     repo_root: str | Path | None = None,
 ) -> int:
@@ -410,6 +412,8 @@ def run_all_experiment(
             condition=condition,
             rubric=rubric,
             matched_control_of=matched_control_of,
+            prior_accepted_runs=prior_accepted_runs,
+            discovery_langs=discovery_langs,
         )
         summary["system_resources"] = sys_res.model_dump()
         summary["adaptive_plan"] = plan.model_dump()
@@ -466,7 +470,11 @@ def run_all_experiment(
     else:
         from iwapele.abliteration.sweep import run_stage2_abliteration
 
-        rc_s2 = run_stage2_abliteration(config_bundle=bundle, output_dir=out_root / "stage2")
+        rc_s2 = run_stage2_abliteration(
+            config_bundle=bundle,
+            output_dir=out_root / "stage2",
+            model_path_or_id=eff_model_id,
+        )
         resolved_s2_ckpt = out_root / "stage2" / bundle.stage2_abliteration.output_checkpoint_name
         _record(
             "4. Stage 2 Abliteration & Forensics",
