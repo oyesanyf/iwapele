@@ -817,8 +817,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --model google/gemma-4-12B-it --seeds 42 101 2026 --dry-run\n"
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
-        "  iwapele --defend neural --run-dir runs/real_qwen3_4b_80_aegis --max-depth 4 --threads 4\n"
-        "  iwapele --all --mode mock                           # Full verification + mock training end-to-end\n"
+        "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
+        "  iwapele --all                                       # Everything: resources + verify + train + MI-12 + defend\n"
+        "  iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + defend)\n"
+        "  iwapele --all --mode mock                           # Everything in fast mock mode (verify + mock train + RSD-sim)\n"
     )
     parser = argparse.ArgumentParser(
         prog="iwapele",
@@ -829,8 +831,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Action selector flags (combinable in one command)
     act = parser.add_argument_group("Actions (pick one or combine several)")
-    act.add_argument("--all", action="store_true", help="Run --verify + --train (plus --mi if --mi is also passed).")
-    act.add_argument("--verify", action="store_true", help="Run --conform + --governance + --inventory + --tests + --lean.")
+    act.add_argument("--all", action="store_true", help="Run everything: --resources + --verify + --train (skipped if --run-dir is given without --train) + --mi 12 + --defend auto. Add --compare for multi-seed GPU D vs. C.")
+    act.add_argument("--verify", action="store_true", help="Run --conform + --governance + --inventory + --tests + --lean + --defend sim.")
     act.add_argument("--resources", "--check-resources", dest="resources", action="store_true", help="Print live host hardware & adaptive plan.")
     act.add_argument("--conform", action="store_true", help="Run T01-T24 conformance release gate.")
     act.add_argument("--governance", action="store_true", help="Run integrated governance evaluation (E/F/G).")
@@ -840,7 +842,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     act.add_argument("--train", action="store_true", help="Run full Stage 1->2->3->Eval->Charts experiment pipeline.")
     act.add_argument("--mi", choices=("static", "1", "12", "123"), default=None, help="Run mechanistic interpretability tiers on --run-dir.")
     act.add_argument("--compare", action="store_true", help="Run multi-seed matched Condition D vs. C (GPU Gemma-4-12B or aegis-real).")
-    act.add_argument("--defend", nargs="?", const="sim", choices=("sim", "neural", "all"), default=None, help="Run Recursive Self-Defense: sim (control-plane RSD-01..08), neural (live gated hooks on --run-dir), or all.")
+    act.add_argument("--defend", nargs="?", const="auto", choices=("auto", "sim", "neural", "all"), default=None, help="Run Recursive Self-Defense: auto (all if Stage 2 weights exist or --run-dir is set, else sim), sim (control-plane RSD-01..08), neural (live gated hooks), or all.")
 
     # Shared configuration flags
     cfg = parser.add_argument_group("Options")
@@ -848,7 +850,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--all-tests", action="store_true", help="With --tests/--verify, run every test under tests/.")
     cfg.add_argument("--skip-lean", action="store_true", help="Skip Lean 4 checks.")
     cfg.add_argument("--skip-tests", action="store_true", help="Skip pytest checks inside --verify/--all.")
-    cfg.add_argument("--skip-train", action="store_true", help="Forward --skip-train to --train.")
+    cfg.add_argument("--skip-train", action="store_true", help="Forward --skip-train to --train (skips Stage 3 training).")
+    cfg.add_argument("--skip-mi", action="store_true", help="Skip automatic --mi 12 inside --all.")
+    cfg.add_argument("--skip-defend", action="store_true", help="Skip automatic --defend inside --verify/--all.")
     cfg.add_argument("--skip-charts", action="store_true", help="Forward --skip-charts to --train.")
     cfg.add_argument("--config-dir", type=Path, default=Path("configs"))
     cfg.add_argument("--runs-dir", type=Path, default=Path("runs"), help="Root directory for --inventory (default: runs).")
@@ -919,16 +923,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_all(raw_argv)
 
     _ensure_runtime_env()
-    do_resources = args.resources
+    do_resources = args.resources or args.all
     do_conform = args.conform or args.verify or args.all
     do_gov = args.governance or args.verify or args.all
     do_inv = args.inventory or args.verify or args.all
     do_tests = (args.tests or args.verify or args.all) and not (args.skip_tests and not args.tests)
     do_lean = (args.lean or args.verify or args.all) and not args.skip_lean
-    do_train = args.train or args.all
-    do_mi = args.mi is not None
+    # When --all is passed with an existing --run-dir (and without explicit --train), reuse that run instead of retraining into runs/latest.
+    do_train = args.train or (args.all and args.run_dir is None)
+    auto_mi = args.all and args.mi is None and not args.skip_mi and args.mode != "mock"
+    do_mi = (args.mi is not None) or auto_mi
+    mi_tiers = args.mi if args.mi is not None else "12"
     do_compare = args.compare
-    do_defend = args.defend is not None
+    if args.defend is not None:
+        do_defend = True
+        def_mode = args.defend
+    elif args.all and not args.skip_defend:
+        do_defend = True
+        def_mode = "sim" if args.mode == "mock" else "auto"
+    elif args.verify and not args.skip_defend:
+        do_defend = True
+        def_mode = "sim"
+    else:
+        do_defend = False
+        def_mode = "sim"
 
     steps: list[tuple[str, str, Callable[[], int]]] = []
     if do_resources:
@@ -995,11 +1013,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         steps.append(("train", f"iwapele-run-all {' '.join(t_argv)}", lambda a=t_argv: run_all(a)))
 
     if do_mi:
-        assert args.mi is not None
         mi_run_dir = args.run_dir or (train_out if do_train else Path("runs/latest"))
         m_argv = [
             "--run-dir", str(mi_run_dir),
-            "--tiers", args.mi,
+            "--tiers", mi_tiers,
             "--device", args.device,
             "--max-pairs", str(args.max_pairs if args.max_pairs is not None else 8),
         ]
@@ -1008,7 +1025,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.skip_charts:
             m_argv.append("--no-charts")
 
-        def _invoke_mi(a: list[str] = m_argv, n_thr: int | None = args.threads) -> int:
+        def _invoke_mi(
+            a: list[str] = m_argv,
+            n_thr: int | None = args.threads,
+            rd: Path = mi_run_dir,
+            is_auto: bool = auto_mi,
+        ) -> int:
+            s2_file = rd / "stage2" / "stage2_ablated_layers.safetensors"
+            if is_auto and not s2_file.is_file():
+                print(f"[mi] skipped (auto): no Stage 2 weights found at {s2_file} (e.g. mock mode).")
+                return 0
             if n_thr is not None and n_thr >= 1:
                 import os
 
@@ -1022,7 +1048,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     pass
             return run_mech_interp_cli(a)
 
-        steps.append((f"mi:{args.mi}", f"iwapele-mech-interp {' '.join(m_argv)}", _invoke_mi))
+        mi_note = " (auto-skip if no Stage 2 weights)" if auto_mi else ""
+        steps.append((f"mi:{mi_tiers}", f"iwapele-mech-interp {' '.join(m_argv)}{mi_note}", _invoke_mi))
 
     if do_compare:
         script = repo_root / "scripts" / "run_gpu_prospective_v2.py"
@@ -1057,17 +1084,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         steps.append(("compare", " ".join(c_cmd), lambda cmd=c_cmd: int(subprocess.run(cmd, cwd=str(repo_root)).returncode)))
 
     if do_defend:
-        assert args.defend is not None
-        def_mode = args.defend
-        def_run = args.run_dir or (train_out if do_train else None)
-        def_out = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/defense")
+        explicit_run_dir = args.run_dir is not None
+        def_run = args.run_dir or (train_out if do_train else (Path("runs/latest") if def_mode in ("neural", "all") else None))
+        if args.output_dir and not (do_train or do_compare or do_conform or do_gov or do_mi):
+            def_out = args.output_dir
+        elif do_train:
+            def_out = train_out / "defense"
+        elif args.output_dir and not do_compare:
+            def_out = args.output_dir / "defense"
+        else:
+            def_out = Path("runs/defense")
 
-        def _invoke_defend(m: str = def_mode, rd: Path | None = def_run, od: Path = def_out) -> int:
+        def _invoke_defend(
+            m: str = def_mode,
+            rd: Path | None = def_run,
+            od: Path = def_out,
+            has_explicit_rd: bool = explicit_run_dir,
+        ) -> int:
             from iwapele.defense import run_defense_suite
 
+            eff_mode = m
+            if m == "auto":
+                has_weights = rd is not None and (rd / "stage2" / "stage2_ablated_layers.safetensors").is_file()
+                if has_weights or (has_explicit_rd and args.defend is not None):
+                    eff_mode = "all"
+                else:
+                    eff_mode = "sim"
             rep = run_defense_suite(
-                mode=m,
-                run_dir=rd,
+                mode=eff_mode,
+                run_dir=rd if eff_mode in ("neural", "all") else None,
                 output_dir=od,
                 max_depth=args.max_depth,
                 max_benign_kl=args.max_kl,
@@ -1088,7 +1133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ok = ok and bool(rep["neural"]["rollback_exact"])
             return 0 if ok else 1
 
-        steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, run_dir={def_run}, out={def_out}, depth={args.max_depth})", _invoke_defend))
+        def_note = " (all if Stage 2 weights else sim)" if def_mode == "auto" else ""
+        steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, run_dir={def_run}, out={def_out}, depth={args.max_depth}){def_note}", _invoke_defend))
 
     print(f"=== iwapele unified runner ({len(steps)} step{'s' if len(steps) != 1 else ''}) ===", flush=True)
     if args.dry_run:

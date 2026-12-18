@@ -2,12 +2,15 @@
 """Single unified entrypoint for Ìwà Pẹ̀lẹ́ (also installed as `iwapele`).
 
 Use `iwapele --help` or `python run_all.py --help` to see all combinable flags:
+    iwapele --all                                       # Everything: resources + verify + train + MI-12 + RSD
+    iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + RSD)
+    iwapele --all --mode mock                           # Everything in fast mock mode
+    iwapele --verify                                    # Conformance + governance + inventory + tests + Lean 4 + RSD-sim
+    iwapele --defend                                    # Control-plane RSD (add --run-dir for live neural RSD)
     iwapele --resources                                 # Check CPU/RAM/GPU/battery & adaptive plan
-    iwapele --verify                                    # Conformance + governance + inventory + tests + Lean 4
     iwapele --train --mode cpu-real --open-report       # Run Stage 1->2->3->Eval->Charts
     iwapele --mi 12 --run-dir runs/real_qwen_80_aegis   # Run mechanistic interpretability (MI-01..MI-08)
     iwapele --compare --engine gpu --seeds 42 101 2026  # Multi-seed matched Condition D vs. C (GPU)
-    iwapele --all --mode mock                           # Verify + mock training end-to-end
 """
 
 from __future__ import annotations

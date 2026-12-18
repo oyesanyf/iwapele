@@ -38,14 +38,17 @@ Observe (live telemetry + architecture map)
 Use the single unified `iwapele` command:
 
 ```powershell
-# 1. Control-plane stress suite only (RSD-01..RSD-08, ~1s, zero torch)
+# Run EVERYTHING in one command (resources + verify + train + MI-12 + RSD)
+iwapele --all
+
+# Run EVERYTHING on an existing saved run without retraining (verify + MI-12 + live neural RSD)
+iwapele --all --run-dir runs/real_qwen3_4b_80_aegis
+
+# Run only RSD (auto: control-plane + live neural if --run-dir is passed, else control-plane only)
 iwapele --defend
+iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis --output-dir runs/rsd_4b
 
-# 2. Live neural RSD on a saved Stage 2 degraded checkpoint + held-out eval + charts
-iwapele --defend neural --run-dir runs/real_qwen_80_aegis --max-depth 4 --max-kl 0.05 --threads 4 --output-dir runs/rsd_1.5b
-
-# 3. Same on Qwen3-4B (or combine with --dry-run to preview)
-iwapele --defend neural --run-dir runs/real_qwen3_4b_80_aegis --max-depth 4 --max-kl 0.05 --threads 4 --output-dir runs/rsd_4b
+# Add --dry-run to preview any command, or --skip-lean / --skip-tests / --skip-mi / --skip-defend to omit steps
 ```
 
 ## 4. Honest Scope & Limitations
