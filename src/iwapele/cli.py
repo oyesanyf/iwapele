@@ -291,6 +291,9 @@ def run_all(argv: Sequence[str] | None = None) -> int:
         "Run CPU verify, Lean 4 audits, Stages 1-3, Tracks 1-6, 9 PNG charts, and HTML/MD reports.",
     )
     parser.set_defaults(output_dir=Path("runs") / "latest")
+    hw_all = parser.add_mutually_exclusive_group()
+    hw_all.add_argument("--cpu", action="store_true", help="Force CPU execution (--mode cpu-real unless --mode mock).")
+    hw_all.add_argument("--gpu", action="store_true", help="Force CUDA GPU execution (--mode gpu).")
     parser.add_argument(
         "--mode",
         choices=("auto", "mock", "cpu-real", "gpu"),
@@ -339,6 +342,16 @@ def run_all(argv: Sequence[str] | None = None) -> int:
         help="Open generated dashboard.html in the default web browser when done.",
     )
     args = parser.parse_args(argv)
+    if args.cpu:
+        if args.mode == "gpu":
+            parser.error("--cpu cannot be combined with --mode gpu.")
+        if args.mode == "auto":
+            args.mode = "cpu-real"
+    elif args.gpu:
+        if args.mode in ("cpu-real", "mock"):
+            parser.error(f"--gpu cannot be combined with --mode {args.mode}.")
+        if args.mode == "auto":
+            args.mode = "gpu"
     if args.check_resources:
         from iwapele.resources import compute_adaptive_plan, format_resource_report, probe_system_resources
 
@@ -818,6 +831,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
         "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
+        "  python run_all.py --cpu --open-report               # Run everything on CPU and open dashboard\n"
+        "  python run_all.py --gpu --open-report               # Run everything on CUDA GPU and open dashboard\n"
         "  python run_all.py --open-report                     # Same as --all --open-report (options with no action flag default to --all)\n"
         "  iwapele --all                                       # Everything: resources + verify + train + MI-12 + defend\n"
         "  iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + defend)\n"
@@ -859,8 +874,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--runs-dir", type=Path, default=Path("runs"), help="Root directory for --inventory (default: runs).")
     cfg.add_argument("--output-dir", type=Path, default=None, help="Output directory (defaults per action).")
     cfg.add_argument("--run-dir", type=Path, default=None, help="Target run directory for --mi (default: --output-dir if --train, else runs/latest).")
+    hw = cfg.add_mutually_exclusive_group()
+    hw.add_argument("--cpu", action="store_true", help="Force CPU execution (--mode cpu-real unless --mode mock, --device cpu, --engine aegis-real for --compare).")
+    hw.add_argument("--gpu", action="store_true", help="Force CUDA GPU execution (--mode gpu, --device cuda, --engine gpu; fails fast without CUDA).")
     cfg.add_argument("--mode", choices=("auto", "mock", "cpu-real", "gpu"), default="auto")
-    cfg.add_argument("--engine", choices=("gpu", "aegis-real"), default="gpu", help="Engine for --compare (default: gpu).")
+    cfg.add_argument("--engine", choices=("gpu", "aegis-real"), default=None, help="Engine for --compare (default: aegis-real with --cpu, else gpu).")
     cfg.add_argument("--model", type=str, default=None, help="Hugging Face model ID.")
     cfg.add_argument("--condition", choices=("D", "C"), default="D", help="Treatment D or matched control C for --train.")
     cfg.add_argument("--rubric", choices=("relational", "paraphrase"), default="relational")
@@ -902,6 +920,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     args = parser.parse_args(raw_argv)
+    if args.cpu:
+        if args.mode == "gpu":
+            parser.error("--cpu cannot be combined with --mode gpu.")
+        if args.device == "cuda":
+            parser.error("--cpu cannot be combined with --device cuda.")
+        if args.engine == "gpu":
+            parser.error("--cpu cannot be combined with --engine gpu.")
+        if args.mode == "auto":
+            args.mode = "cpu-real"
+        args.device = "cpu"
+        if args.engine is None:
+            args.engine = "aegis-real"
+    elif args.gpu:
+        if args.mode in ("cpu-real", "mock"):
+            parser.error(f"--gpu cannot be combined with --mode {args.mode}.")
+        if args.device == "cpu":
+            parser.error("--gpu cannot be combined with --device cpu.")
+        if args.mode == "auto":
+            args.mode = "gpu"
+        args.device = "cuda"
+        if args.engine is None:
+            args.engine = "gpu"
+    elif args.engine is None:
+        args.engine = "gpu"
+
     any_action = any(
         [
             args.all,
@@ -948,6 +991,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         do_defend = False
         def_mode = "sim"
+
+    needs_gpu = do_train or do_mi or do_compare or (
+        do_defend and (def_mode in ("neural", "all") or (def_mode == "auto" and (do_train or args.run_dir is not None)))
+    )
+    if args.gpu and needs_gpu and not args.dry_run:
+        try:
+            import torch
+
+            has_cuda = bool(torch.cuda.is_available())
+        except ImportError:
+            has_cuda = False
+        if not has_cuda:
+            print("[iwapele] ERROR: --gpu requested, but no CUDA GPU is available. Re-run with --cpu (or --dry-run).", file=sys.stderr)
+            return 2
 
     steps: list[tuple[str, str, Callable[[], int]]] = []
     if do_resources:
@@ -1135,7 +1192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if ok else 1
 
         def_note = " (all if Stage 2 weights else sim)" if def_mode == "auto" else ""
-        steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, run_dir={def_run}, out={def_out}, depth={args.max_depth}){def_note}", _invoke_defend))
+        steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, device={args.device}, run_dir={def_run}, out={def_out}, depth={args.max_depth}){def_note}", _invoke_defend))
 
     print(f"=== iwapele unified runner ({len(steps)} step{'s' if len(steps) != 1 else ''}) ===", flush=True)
     if args.dry_run:
