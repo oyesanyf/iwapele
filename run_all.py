@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Single-command end-to-end runner for the Ìwà Pẹ̀lẹ́ Alignment Experiment.
+"""Single unified entrypoint for Ìwà Pẹ̀lẹ́ (also installed as `iwapele`).
 
-Usage:
-    python run_all.py --check-resources              # Show detected laptop/GPU/RAM resources & adaptive plan
-    python run_all.py --open-report                  # Adapts automatically to available GPU/RAM/battery & runs all steps
-    python run_all.py --mode mock --open-report      # Fast (~1 min) offline synthetic verification on any CPU
-    python run_all.py --mode cpu-real --open-report  # Force real weights on CPU (defaults to cached Qwen2.5-1.5B)
-    python run_all.py --mode gpu                     # Full live google/gemma-4-12B-it run on an H100/A100 80GB node
-    python run_all.py --skip-lean                    # Skip Lean 4 kernel audits (e.g., on a machine without Lean)
+Use `iwapele --help` or `python run_all.py --help` to see all combinable flags:
+    iwapele --resources                                 # Check CPU/RAM/GPU/battery & adaptive plan
+    iwapele --verify                                    # Conformance + governance + inventory + tests + Lean 4
+    iwapele --train --mode cpu-real --open-report       # Run Stage 1->2->3->Eval->Charts
+    iwapele --mi 12 --run-dir runs/real_qwen_80_aegis   # Run mechanistic interpretability (MI-01..MI-08)
+    iwapele --compare --engine gpu --seeds 42 101 2026  # Multi-seed matched Condition D vs. C (GPU)
+    iwapele --all --mode mock                           # Verify + mock training end-to-end
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ _SRC_DIR = Path(__file__).resolve().parent / "src"
 if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from iwapele.cli import run_all  # noqa: E402
+from iwapele.cli import main  # noqa: E402
 
 if __name__ == "__main__":
-    raise SystemExit(run_all())
+    raise SystemExit(main())

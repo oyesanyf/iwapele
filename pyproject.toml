@@ -66,6 +66,7 @@ dev = [
 ]
 
 [project.scripts]
+iwapele = "iwapele.cli:main"
 iwapele-verify-cpu = "iwapele.cli:verify_cpu"
 iwapele-stage1 = "iwapele.cli:run_stage1"
 iwapele-abliterate = "iwapele.cli:run_abliterate"

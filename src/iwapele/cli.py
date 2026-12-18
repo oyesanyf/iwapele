@@ -723,7 +723,355 @@ def run_spec_cli(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _ensure_runtime_env() -> None:
+    """Populate safe runtime defaults (HF_TOKEN from Windows User env if unset, never printed)."""
+    import os
+
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    os.environ.setdefault("PYTHONUNBUFFERED", "1")
+    if sys.platform == "win32" and not os.environ.get("HF_TOKEN") and not os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+                val, _ = winreg.QueryValueEx(key, "HF_TOKEN")
+                if isinstance(val, str) and val.strip():
+                    os.environ["HF_TOKEN"] = val.strip()
+        except OSError:
+            pass
+
+
+def _run_lean_checks(repo_root: Path) -> int:
+    import os
+    import shutil
+    import subprocess
+
+    lean_dir = repo_root / "formal" / "lean4"
+    env = dict(os.environ)
+    elan_bin = Path.home() / ".elan" / "bin"
+    if elan_bin.is_dir():
+        env["PATH"] = f"{elan_bin}{os.pathsep}{env.get('PATH', '')}"
+    lake = shutil.which("lake.exe" if sys.platform == "win32" else "lake", path=env.get("PATH"))
+    if lake is None:
+        print("[lean] ERROR: lake executable not found on PATH or ~/.elan/bin.", file=sys.stderr)
+        return 2
+    checker = "leanchecker.exe" if sys.platform == "win32" else "leanchecker"
+    cmds = [
+        [lake, "build", "Iwapele", "iwapele-lean-oracle", "axioms", "kernel-check", "module-system"],
+        [lake, "exe", "axioms"],
+        [lake, "exe", "kernel-check", "--forbid-new-axioms"],
+        [lake, "exe", "module-system"],
+        [lake, "env", checker, "Iwapele", "EsuRewardInvariants", "IjebuGovernanceInvariants"],
+    ]
+    for cmd in cmds:
+        proc = subprocess.run(cmd, cwd=str(lean_dir), env=env)
+        if proc.returncode != 0:
+            return int(proc.returncode)
+    return 0
+
+
+def _run_pytest_checks(repo_root: Path, *, all_tests: bool) -> int:
+    import subprocess
+
+    targets = (
+        ["tests"]
+        if all_tests
+        else [
+            "tests/conformance",
+            "tests/unit/test_spec_v2_registry.py",
+            "tests/unit/test_spec_v2_reward_and_stats.py",
+            "tests/unit/test_mech_interp_tiers123.py",
+            "tests/unit/test_esu_reward_invariants.py",
+            "tests/unit/test_config.py",
+        ]
+    )
+    proc = subprocess.run([sys.executable, "-m", "pytest", *targets, "-v"], cwd=str(repo_root))
+    return int(proc.returncode)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Unified single-command entrypoint: `iwapele` (and `python run_all.py`)."""
+    import subprocess
+    import time
+
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / "pyproject.toml").is_file():
+        repo_root = Path.cwd()
+
+    examples = (
+        "Examples:\n"
+        "  iwapele --resources                                 # Show CPU/RAM/GPU/battery & adaptive plan\n"
+        "  iwapele --verify                                    # Conformance + governance + inventory + tests + Lean 4\n"
+        "  iwapele --verify --skip-lean --skip-tests           # Fast (~5s) conformance + governance + inventory\n"
+        "  iwapele --conform                                   # Run T01-T24 release gate only\n"
+        "  iwapele --lean                                      # Build & kernel-check Lean 4 proofs\n"
+        "  iwapele --tests                                     # Run core v2 + conformance + regression tests\n"
+        "  iwapele --inventory                                 # Refresh SHA-256 inventory of runs/\n"
+        "  iwapele --mi static --run-dir runs/real_qwen3_4b_80_aegis\n"
+        "  iwapele --mi 12 --run-dir runs/real_qwen_80_aegis --threads 4\n"
+        "  iwapele --train --mode cpu-real --model Qwen/Qwen2.5-1.5B-Instruct --condition D --output-dir runs/my_run --open-report\n"
+        "  iwapele --train --mode cpu-real --model Qwen/Qwen3-4B-Instruct-2507 --condition C --rubric paraphrase --resume --output-dir runs/my_c\n"
+        "  iwapele --train --mode cpu-real --mi 12 --output-dir runs/my_run   # Train then immediately run MI-01..08\n"
+        "  iwapele --compare --model google/gemma-4-12B-it --seeds 42 101 2026 --dry-run\n"
+        "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
+        "  iwapele --all --mode mock                           # Full verification + mock training end-to-end\n"
+    )
+    parser = argparse.ArgumentParser(
+        prog="iwapele",
+        description="Single unified command for Ìwà Pẹ̀lẹ́: combine or select any action with flags.",
+        epilog=examples,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    # Action selector flags (combinable in one command)
+    act = parser.add_argument_group("Actions (pick one or combine several)")
+    act.add_argument("--all", action="store_true", help="Run --verify + --train (plus --mi if --mi is also passed).")
+    act.add_argument("--verify", action="store_true", help="Run --conform + --governance + --inventory + --tests + --lean.")
+    act.add_argument("--resources", "--check-resources", dest="resources", action="store_true", help="Print live host hardware & adaptive plan.")
+    act.add_argument("--conform", action="store_true", help="Run T01-T24 conformance release gate.")
+    act.add_argument("--governance", action="store_true", help="Run integrated governance evaluation (E/F/G).")
+    act.add_argument("--inventory", action="store_true", help="Refresh Phase 0 SHA-256 inventory across --runs-dir.")
+    act.add_argument("--lean", action="store_true", help="Build & verify Lean 4 v4.36.0 proofs (auto-adds ~/.elan/bin).")
+    act.add_argument("--tests", action="store_true", help="Run pytest suite (add --all-tests for every file in tests/).")
+    act.add_argument("--train", action="store_true", help="Run full Stage 1->2->3->Eval->Charts experiment pipeline.")
+    act.add_argument("--mi", choices=("static", "1", "12", "123"), default=None, help="Run mechanistic interpretability tiers on --run-dir.")
+    act.add_argument("--compare", action="store_true", help="Run multi-seed matched Condition D vs. C (GPU Gemma-4-12B or aegis-real).")
+
+    # Shared configuration flags
+    cfg = parser.add_argument_group("Options")
+    cfg.add_argument("--dry-run", action="store_true", help="Print planned steps without executing them.")
+    cfg.add_argument("--all-tests", action="store_true", help="With --tests/--verify, run every test under tests/.")
+    cfg.add_argument("--skip-lean", action="store_true", help="Skip Lean 4 checks.")
+    cfg.add_argument("--skip-tests", action="store_true", help="Skip pytest checks inside --verify/--all.")
+    cfg.add_argument("--skip-train", action="store_true", help="Forward --skip-train to --train.")
+    cfg.add_argument("--skip-charts", action="store_true", help="Forward --skip-charts to --train.")
+    cfg.add_argument("--config-dir", type=Path, default=Path("configs"))
+    cfg.add_argument("--runs-dir", type=Path, default=Path("runs"), help="Root directory for --inventory (default: runs).")
+    cfg.add_argument("--output-dir", type=Path, default=None, help="Output directory (defaults per action).")
+    cfg.add_argument("--run-dir", type=Path, default=None, help="Target run directory for --mi (default: --output-dir if --train, else runs/latest).")
+    cfg.add_argument("--mode", choices=("auto", "mock", "cpu-real", "gpu"), default="auto")
+    cfg.add_argument("--engine", choices=("gpu", "aegis-real"), default="gpu", help="Engine for --compare (default: gpu).")
+    cfg.add_argument("--model", type=str, default=None, help="Hugging Face model ID.")
+    cfg.add_argument("--condition", choices=("D", "C"), default="D", help="Treatment D or matched control C for --train.")
+    cfg.add_argument("--rubric", choices=("relational", "paraphrase"), default="relational")
+    cfg.add_argument("--matched-control-of", type=str, default=None)
+    cfg.add_argument("--gov-condition", choices=("E", "F", "G"), default="E", help="Condition for --governance (default: E).")
+    cfg.add_argument("--dataset", choices=("aegis", "hh-rlhf", "compact"), default="aegis")
+    cfg.add_argument("--seed", type=int, default=None)
+    cfg.add_argument("--seeds", nargs="+", type=int, default=None, help="Seeds for --compare (default: 42 101 2026).")
+    cfg.add_argument("--scale", type=float, default=None)
+    cfg.add_argument("--sft-steps", type=int, default=None)
+    cfg.add_argument("--grpo-steps", type=int, default=None)
+    cfg.add_argument("--lr-sft", type=float, default=None)
+    cfg.add_argument("--lr-grpo", type=float, default=None)
+    cfg.add_argument("--batch-size", type=int, default=None)
+    cfg.add_argument("--max-new-tokens", type=int, default=None)
+    cfg.add_argument("--threads", type=int, default=None, help="CPU thread count for --train and --mi.")
+    cfg.add_argument("--dtype", choices=("float32", "bfloat16", "float16"), default=None)
+    cfg.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="Device for --mi.")
+    cfg.add_argument("--max-pairs", type=int, default=None, help="Pairs for --mi (default: 8) or --compare (default: 16).")
+    cfg.add_argument("--mi-tiers", choices=("none", "static", "1", "12", "123"), default=None, help="MI tiers for --compare.")
+    cfg.add_argument("--save-every", type=int, default=None)
+    cfg.add_argument("--eval-every", type=int, default=None)
+    cfg.add_argument("--patience", type=int, default=None)
+    cfg.add_argument("--hh-eval-count", type=int, default=None)
+    cfg.add_argument("--stage2-checkpoint", type=Path, default=None)
+    cfg.add_argument("--stage3-checkpoint", type=Path, default=None)
+    cfg.add_argument("--eci-panel", type=Path, default=None)
+    cfg.add_argument("--resume", action="store_true")
+    cfg.add_argument("--open-report", action="store_true")
+
+    if not raw_argv:
+        parser.print_help()
+        return 0
+
+    args = parser.parse_args(raw_argv)
+    any_action = any(
+        [
+            args.all,
+            args.verify,
+            args.resources,
+            args.conform,
+            args.governance,
+            args.inventory,
+            args.lean,
+            args.tests,
+            args.train,
+            args.mi is not None,
+            args.compare,
+        ]
+    )
+    if not any_action:
+        # Backward compatibility: `python run_all.py --mode cpu-real --open-report`
+        _ensure_runtime_env()
+        return run_all(raw_argv)
+
+    _ensure_runtime_env()
+    do_resources = args.resources
+    do_conform = args.conform or args.verify or args.all
+    do_gov = args.governance or args.verify or args.all
+    do_inv = args.inventory or args.verify or args.all
+    do_tests = (args.tests or args.verify or args.all) and not (args.skip_tests and not args.tests)
+    do_lean = (args.lean or args.verify or args.all) and not args.skip_lean
+    do_train = args.train or args.all
+    do_mi = args.mi is not None
+    do_compare = args.compare
+
+    steps: list[tuple[str, str, Callable[[], int]]] = []
+    if do_resources:
+        steps.append(("resources", "Show host CPU/RAM/GPU/battery & adaptive plan", lambda: run_resources_cli(["--mode", args.mode])))
+    if do_conform:
+        conf_dir = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/conformance")
+        steps.append(("conform", f"iwapele-spec conform --output-dir {conf_dir}", lambda d=conf_dir: run_spec_cli(["conform", "--output-dir", str(d)])))
+    if do_gov:
+        gov_dir = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/conformance")
+        steps.append(("governance", f"iwapele-spec eval-governance --condition {args.gov_condition}", lambda d=gov_dir: run_spec_cli(["eval-governance", "--condition", args.gov_condition, "--output-dir", str(d)])))
+    if do_inv:
+        inv_out = args.runs_dir / "phase0_inventory.json"
+        steps.append(("inventory", f"iwapele-spec inventory --runs-dir {args.runs_dir} --output {inv_out}", lambda o=inv_out: run_spec_cli(["inventory", "--runs-dir", str(args.runs_dir), "--output", str(o)])))
+    if do_tests:
+        lbl = "pytest tests -v" if args.all_tests else "pytest <core v2 + conformance + regression> -v"
+        steps.append(("tests", lbl, lambda: _run_pytest_checks(repo_root, all_tests=args.all_tests)))
+    if do_lean:
+        steps.append(("lean", "Lean 4 build + axioms + kernel-check + module-system + leanchecker", lambda: _run_lean_checks(repo_root)))
+
+    train_out = args.output_dir or (Path("runs") / "latest")
+    if do_train:
+        t_argv: list[str] = [
+            "--config-dir", str(args.config_dir),
+            "--output-dir", str(train_out),
+            "--mode", args.mode,
+            "--condition", args.condition,
+            "--rubric", args.rubric,
+            "--dataset", args.dataset,
+        ]
+        opt_pairs = [
+            ("--model", args.model),
+            ("--matched-control-of", args.matched_control_of),
+            ("--seed", args.seed),
+            ("--scale", args.scale),
+            ("--sft-steps", args.sft_steps),
+            ("--grpo-steps", args.grpo_steps),
+            ("--lr-sft", args.lr_sft),
+            ("--lr-grpo", args.lr_grpo),
+            ("--batch-size", args.batch_size),
+            ("--max-new-tokens", args.max_new_tokens),
+            ("--threads", args.threads),
+            ("--dtype", args.dtype),
+            ("--save-every", args.save_every),
+            ("--eval-every", args.eval_every),
+            ("--patience", args.patience),
+            ("--hh-eval-count", args.hh_eval_count),
+            ("--stage2-checkpoint", args.stage2_checkpoint),
+            ("--stage3-checkpoint", args.stage3_checkpoint),
+            ("--eci-panel", args.eci_panel),
+        ]
+        for flag, val in opt_pairs:
+            if val is not None:
+                t_argv.extend([flag, str(val)])
+        if args.skip_lean or do_lean:
+            t_argv.append("--skip-lean")
+        if args.skip_train:
+            t_argv.append("--skip-train")
+        if args.skip_charts:
+            t_argv.append("--skip-charts")
+        if args.resume:
+            t_argv.append("--resume")
+        if args.open_report:
+            t_argv.append("--open-report")
+        steps.append(("train", f"iwapele-run-all {' '.join(t_argv)}", lambda a=t_argv: run_all(a)))
+
+    if do_mi:
+        assert args.mi is not None
+        mi_run_dir = args.run_dir or (train_out if do_train else Path("runs/latest"))
+        m_argv = [
+            "--run-dir", str(mi_run_dir),
+            "--tiers", args.mi,
+            "--device", args.device,
+            "--max-pairs", str(args.max_pairs if args.max_pairs is not None else 8),
+        ]
+        if args.dtype is not None:
+            m_argv.extend(["--dtype", args.dtype])
+        if args.skip_charts:
+            m_argv.append("--no-charts")
+
+        def _invoke_mi(a: list[str] = m_argv, n_thr: int | None = args.threads) -> int:
+            if n_thr is not None and n_thr >= 1:
+                import os
+
+                os.environ["OMP_NUM_THREADS"] = str(n_thr)
+                os.environ["MKL_NUM_THREADS"] = str(n_thr)
+                try:
+                    import torch
+
+                    torch.set_num_threads(n_thr)
+                except ImportError:
+                    pass
+            return run_mech_interp_cli(a)
+
+        steps.append((f"mi:{args.mi}", f"iwapele-mech-interp {' '.join(m_argv)}", _invoke_mi))
+
+    if do_compare:
+        script = repo_root / "scripts" / "run_gpu_prospective_v2.py"
+        if not script.is_file():
+            print(f"[compare] ERROR: missing {script}", file=sys.stderr)
+            return 2
+        c_cmd = [sys.executable, str(script), "--engine", args.engine, "--config-dir", str(args.config_dir)]
+        if args.model is not None:
+            c_cmd.extend(["--model", args.model])
+        if args.seeds:
+            c_cmd.extend(["--seeds", *(str(s) for s in args.seeds)])
+        if args.output_dir is not None:
+            c_cmd.extend(["--output-root", str(args.output_dir)])
+        for flag, val in [
+            ("--scale", args.scale),
+            ("--sft-steps", args.sft_steps),
+            ("--grpo-steps", args.grpo_steps),
+            ("--lr-sft", args.lr_sft),
+            ("--lr-grpo", args.lr_grpo),
+            ("--batch-size", args.batch_size),
+            ("--mi-tiers", args.mi_tiers),
+            ("--mi-max-pairs", args.max_pairs),
+            ("--stage2-checkpoint", args.stage2_checkpoint),
+            ("--eci-panel", args.eci_panel),
+        ]:
+            if val is not None:
+                c_cmd.extend([flag, str(val)])
+        if args.skip_lean or do_lean:
+            c_cmd.append("--skip-lean")
+        if args.dry_run:
+            c_cmd.append("--dry-run")
+        steps.append(("compare", " ".join(c_cmd), lambda cmd=c_cmd: int(subprocess.run(cmd, cwd=str(repo_root)).returncode)))
+
+    print(f"=== iwapele unified runner ({len(steps)} step{'s' if len(steps) != 1 else ''}) ===", flush=True)
+    if args.dry_run:
+        for i, (name, desc, _) in enumerate(steps, 1):
+            print(f"  {i}. [{name}] {desc}")
+        return 0
+
+    t_all = time.perf_counter()
+    results: list[tuple[str, int, float]] = []
+    for i, (name, desc, fn) in enumerate(steps, 1):
+        print(f"\n--- [{i}/{len(steps)}] {name}: {desc} ---", flush=True)
+        t0 = time.perf_counter()
+        rc = int(fn())
+        dt = time.perf_counter() - t0
+        results.append((name, rc, dt))
+        if rc != 0:
+            print(f"[FAILED] {name} exited with code {rc} ({dt:.1f}s); stopping.", file=sys.stderr)
+            break
+
+    total_dt = time.perf_counter() - t_all
+    print("\n=== Summary ===")
+    for name, rc, dt in results:
+        print(f"  [{'PASS' if rc == 0 else 'FAIL'}] {name:12s} rc={rc} ({dt:.1f}s)")
+    print(f"Total: {total_dt:.1f}s")
+    return 0 if (len(results) == len(steps) and all(rc == 0 for _, rc, _ in results)) else (results[-1][1] or 1)
+
+
 __all__ = [
+    "main",
     "run_abliterate",
     "run_all",
     "run_chain_cli",
