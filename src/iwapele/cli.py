@@ -337,6 +337,9 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stage2-checkpoint", type=Path, default=None, help="Reuse Stage 2 checkpoint.")
     parser.add_argument("--stage3-checkpoint", type=Path, default=None, help="Reuse Stage 3 checkpoint.")
     parser.add_argument("--eci-panel", type=Path, default=None, help="Optional ECI reference panel path.")
+    parser.add_argument("--lora-rank", type=int, default=8, help="Stage 3 LoRA rank r (default: 8; try 16 or 32 for deeper reconstruction).")
+    parser.add_argument("--lora-alpha", type=float, default=None, help="Stage 3 LoRA alpha (default: 2 * lora_rank).")
+    parser.add_argument("--harness", choices=("auto", "aegis", "six-track"), default="auto", help="Training/eval harness on GPU: auto (aegis on <40GB GPUs / <12B models, six-track on 40+GB 12B), aegis, or six-track.")
     parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, or comma-separated codes.")
     parser.add_argument(
         "--open-report",
@@ -344,6 +347,8 @@ def run_all(argv: Sequence[str] | None = None) -> int:
         help="Open generated dashboard.html in the default web browser when done.",
     )
     args = parser.parse_args(argv)
+    if args.lora_rank < 1:
+        parser.error("--lora-rank must be >= 1.")
     if args.steps is not None:
         if args.steps < 1:
             parser.error("--steps must be >= 1.")
@@ -405,6 +410,9 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             rubric=args.rubric,
             matched_control_of=args.matched_control_of,
             discovery_langs=args.discovery_langs,
+            lora_rank=args.lora_rank,
+            lora_alpha=args.lora_alpha,
+            harness=args.harness,
             open_report=args.open_report,
         )
     )
@@ -959,6 +967,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
         "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
+        "  python run_all.py --gpu --steps 500 --lora-rank 16 --open-report  # Workstation CUDA GPU (e.g. 1.5B/4B on Dell 7920) or A100/H100\n"
         "  python run_all.py --cpu --steps 500 --open-report   # Everything (500 steps: 375 SFT + 125 GRPO) in a dated runs/YYYY-MM-DD_HHMMSS_cpu/ folder\n"
         "  python run_all.py --cpu --steps 500 --rounds 3 --open-report  # 3 Àṣẹ-gated rounds + verify/MI/RSD in one dated folder\n"
         "  python run_all.py --gpu --steps 500 --open-report   # Everything on CUDA GPU in a dated runs/YYYY-MM-DD_HHMMSS_gpu/ folder\n"
@@ -1022,6 +1031,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--grpo-steps", type=int, default=None)
     cfg.add_argument("--lr-sft", type=float, default=None)
     cfg.add_argument("--lr-grpo", type=float, default=None)
+    cfg.add_argument("--lora-rank", type=int, default=None, help="Stage 3 LoRA rank r (default: 8; try 16 or 32).")
+    cfg.add_argument("--lora-alpha", type=float, default=None, help="Stage 3 LoRA alpha (default: 2 * lora_rank).")
+    cfg.add_argument("--harness", choices=("auto", "aegis", "six-track"), default="auto", help="GPU harness: auto (aegis on workstation GPUs / <12B models, six-track on 40+GB 12B), aegis, or six-track.")
     cfg.add_argument("--batch-size", type=int, default=None)
     cfg.add_argument("--max-new-tokens", type=int, default=None)
     cfg.add_argument("--threads", type=int, default=None, help="CPU thread count for --train and --mi.")
@@ -1060,6 +1072,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     if args.rounds < 1:
         parser.error("--rounds must be >= 1.")
+    if args.lora_rank is not None and args.lora_rank < 1:
+        parser.error("--lora-rank must be >= 1.")
     if args.steps is not None:
         if args.steps < 1:
             parser.error("--steps must be >= 1.")
@@ -1226,6 +1240,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ("grpo_steps", args.grpo_steps),
                 ("lr_sft", args.lr_sft),
                 ("lr_grpo", args.lr_grpo),
+                ("lora_rank", args.lora_rank),
+                ("lora_alpha", args.lora_alpha),
+                ("harness", args.harness),
                 ("batch_size", args.batch_size),
                 ("max_new_tokens", args.max_new_tokens),
                 ("torch_num_threads", args.threads),
@@ -1289,6 +1306,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("--grpo-steps", args.grpo_steps),
             ("--lr-sft", args.lr_sft),
             ("--lr-grpo", args.lr_grpo),
+            ("--lora-rank", args.lora_rank),
+            ("--lora-alpha", args.lora_alpha),
+            ("--harness", args.harness if args.harness != "auto" else None),
             ("--batch-size", args.batch_size),
             ("--max-new-tokens", args.max_new_tokens),
             ("--threads", args.threads),

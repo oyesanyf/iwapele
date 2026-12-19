@@ -367,3 +367,41 @@ def test_dated_per_run_folders_and_steps_flag(tmp_path: Path) -> None:
         assert (d / "RUN_SUMMARY.json").is_file()
         assert (d / "RUN_INDEX.md").is_file()
 
+
+def test_lora_fp32_master_weights_on_fp16_and_cli_flags() -> None:
+    from iwapele.reporting.cpu_real import LoRALinear
+
+    # Base linear in float16 -> LoRA weights stay FP32 (prevents FP16 AdamW underflow on Turing/Volta GPUs)
+    base = nn.Linear(16, 16, bias=False).to(dtype=torch.float16)
+    lora = LoRALinear(base, rank=16, alpha=32.0)
+    assert lora.lora_A.dtype == torch.float32 and lora.lora_B.dtype == torch.float32
+    assert lora.scaling == pytest.approx(2.0)
+
+    opt = torch.optim.AdamW([lora.lora_A, lora.lora_B], lr=5e-5)
+    x = torch.randn(2, 16, dtype=torch.float16)
+    out = lora(x)
+    assert out.dtype == torch.float16
+    loss = out.float().pow(2).mean()
+    loss.backward()
+    opt.step()
+    assert torch.isfinite(lora.lora_A).all() and torch.isfinite(lora.lora_B).all()
+    merged = lora.merge_into_base()
+    assert merged.weight.dtype == torch.float16 and torch.isfinite(merged.weight).all()
+
+    # Expanded Yorùbá & Swahili SFT/GRPO pools
+    assert len(SFT_MULTILINGUAL_EXTRA_PAIRS) >= 18
+    assert len(GRPO_MULTILINGUAL_EXTRA_PAIRS) >= 8
+    assert sum(1 for _, _, h in SFT_MULTILINGUAL_EXTRA_PAIRS if h) >= 12
+    assert sum(1 for _, _, h in SFT_MULTILINGUAL_EXTRA_PAIRS if not h) >= 4
+
+    # CLI flags for workstation GPU & LoRA rank
+    rc, out_txt, err_txt = _cap_cli([
+        "--gpu", "--model", "Qwen/Qwen2.5-1.5B-Instruct",
+        "--steps", "500", "--lora-rank", "16", "--harness", "aegis", "--open-report", "--dry-run",
+    ])
+    assert rc == 0 and "--lora-rank 16" in out_txt and "--harness aegis" in out_txt and "--sft-steps 375" in out_txt, (rc, out_txt, err_txt)
+
+    rc_bad, _, err_bad = _cap_cli(["--cpu", "--lora-rank", "0", "--dry-run"])
+    assert rc_bad == 2 and "--lora-rank must be >= 1" in err_bad
+
+

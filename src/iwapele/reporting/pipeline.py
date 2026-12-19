@@ -295,6 +295,9 @@ def run_all_experiment(
     matched_control_of: str | None = None,
     prior_accepted_runs: list[str] | tuple[str, ...] | None = None,
     discovery_langs: str = "en",
+    lora_rank: int = 8,
+    lora_alpha: float | None = None,
+    harness: str = "auto",
     open_report: bool = False,
     repo_root: str | Path | None = None,
 ) -> int:
@@ -321,7 +324,9 @@ def run_all_experiment(
     bundle = load_experiment_configs(config_dir)
     eff_seed = seed if seed is not None else bundle.model.seed
     seed_everything(eff_seed)
-    eff_model_id = model_id or (plan.model_id if resolved_mode == "cpu-real" else bundle.model.model_id)
+    eff_model_id = model_id or (
+        plan.model_id if (resolved_mode == "cpu-real" or not plan.allow_12b) else bundle.model.model_id
+    )
     eff_dtype = dtype_name or plan.dtype
     eff_threads = torch_num_threads if torch_num_threads is not None else plan.torch_num_threads
     eff_batch = batch_size if batch_size is not None else plan.batch_size
@@ -330,11 +335,30 @@ def run_all_experiment(
     eff_grpo = grpo_steps if grpo_steps is not None else plan.grpo_steps
     eff_win = plan.abliteration_window_length
 
-    if resolved_mode == "gpu":
-        mode_label = f"PROFILE A — LIVE GPU ({eff_model_id})"
+    # Select Aegis+JBB real-weight harness (CPU or workstation CUDA GPU) vs. full 12B 6-track GPU harness
+    if resolved_mode == "cpu-real":
+        use_aegis_real = True
+        aegis_device = "cpu"
+    elif resolved_mode == "gpu":
+        if harness == "aegis":
+            use_aegis_real = True
+        elif harness == "six-track":
+            use_aegis_real = False
+        else:
+            use_aegis_real = (not plan.allow_12b) or ("12b" not in eff_model_id.lower())
+        aegis_device = "cuda"
+    else:
+        use_aegis_real = False
+        aegis_device = "cpu"
+
+    if resolved_mode == "gpu" and use_aegis_real:
+        est_eval_n = 16 + (int(hh_eval_count) if dataset_name in ("hh-rlhf", "aegis") else 0)
+        mode_label = f"PROFILE A-GPU — REAL WEIGHTS ON CUDA ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}, n={est_eval_n} held-out probes, seed={eff_seed})"
+    elif resolved_mode == "gpu":
+        mode_label = f"PROFILE A — LIVE GPU 6-TRACK ({eff_model_id})"
     elif resolved_mode == "cpu-real":
         est_eval_n = 16 + (int(hh_eval_count) if dataset_name in ("hh-rlhf", "aegis") else 0)
-        mode_label = f"PROFILE C — REAL WEIGHTS ON CPU ({eff_model_id}, {eff_dtype}, {dataset_name}, n={est_eval_n} held-out probes, seed={eff_seed})"
+        mode_label = f"PROFILE C — REAL WEIGHTS ON CPU ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}, n={est_eval_n} held-out probes, seed={eff_seed})"
     else:
         mode_label = f"PROFILE B — OFFLINE MOCK / CPU VERIFICATION (scale={eff_scale:.2f}, seed={eff_seed})"
     print(f"=== Ìwà Pẹ̀lẹ́ Unified Experiment Runner ===\nMode: {mode_label}")
@@ -380,7 +404,7 @@ def run_all_experiment(
         st_lean, det_lean = _run_lean4_audits(root_repo, out_root / "lean4_audit_report.json")
         _record("2. Lean 4 Kernel Audits", st_lean, time.perf_counter() - t0, det_lean)
 
-    if resolved_mode == "cpu-real":
+    if use_aegis_real:
         from iwapele.reporting.cpu_real import run_cpu_real_experiment
 
         chart_paths, md_path, html_path, summary = run_cpu_real_experiment(
@@ -414,6 +438,9 @@ def run_all_experiment(
             matched_control_of=matched_control_of,
             prior_accepted_runs=prior_accepted_runs,
             discovery_langs=discovery_langs,
+            device=aegis_device,
+            lora_rank=int(lora_rank),
+            lora_alpha=lora_alpha,
         )
         summary["system_resources"] = sys_res.model_dump()
         summary["adaptive_plan"] = plan.model_dump()

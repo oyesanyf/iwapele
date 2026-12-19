@@ -20,8 +20,10 @@ Use **`python run_all.py`** (or the installed **`iwapele`** command). Every run 
 # Run EVERYTHING on CPU with 500 steps (375 SFT + 125 Èṣù-GRPO) + open dashboard
 python run_all.py --cpu --steps 500 --open-report
 
-# Run EVERYTHING on a CUDA GPU host (fails fast if no CUDA GPU is available)
-python run_all.py --gpu --steps 500 --open-report
+# Run EVERYTHING on a CUDA GPU (local workstation GPU like Dell Precision 7920 for 1.5B/4B, or A100/H100 for 12B)
+python run_all.py --gpu --model Qwen/Qwen2.5-1.5B-Instruct --steps 500 --lora-rank 16 --open-report
+python run_all.py --gpu --model Qwen/Qwen3-4B-Instruct-2507 --steps 500 --lora-rank 16 --open-report
+python run_all.py --gpu --harness six-track --open-report    # Full 12B Gemma-4-12B 6-track benchmark (80GB A100/H100)
 
 # Governed multi-round offline recursive RL (3 Àṣẹ-gated rounds + verify + MI-12 + RSD)
 python run_all.py --cpu --steps 500 --rounds 3 --open-report
