@@ -2,10 +2,9 @@
 """Single unified entrypoint for Ìwà Pẹ̀lẹ́ (also installed as `iwapele`).
 
 Use `iwapele --help` or `python run_all.py --help` to see all combinable flags:
-    python run_all.py --cpu --rounds 3 --open-report    # 3 Àṣẹ-gated recursive RL rounds on CPU + verify/MI/RSD
-    python run_all.py --gpu --rounds 5 --open-report    # 5 Àṣẹ-gated recursive RL rounds on GPU + verify/MI/RSD
-    python run_all.py --cpu --open-report               # Run everything on CPU and open dashboard
-    python run_all.py --gpu --open-report               # Run everything on CUDA GPU and open dashboard
+    python run_all.py --cpu --steps 500 --open-report   # Everything (500 steps) in a dated runs/YYYY-MM-DD_HHMMSS_cpu/ folder
+    python run_all.py --cpu --steps 500 --rounds 3 --open-report  # 3 Àṣẹ-gated rounds + verify/MI/RSD in one dated folder
+    python run_all.py --gpu --steps 500 --open-report   # Everything on CUDA GPU in a dated runs/YYYY-MM-DD_HHMMSS_gpu/ folder
     iwapele --all                                       # Everything: resources + verify + train + MI-12 + RSD
     iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + RSD)
     iwapele --all --mode mock                           # Everything in fast mock mode

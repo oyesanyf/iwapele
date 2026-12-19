@@ -306,6 +306,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Hugging Face model ID override (adaptive by default).",
     )
+    parser.add_argument("--steps", type=int, default=None, help="Total Stage 3 training steps (auto-splits 75%% SFT / 25%% GRPO, e.g. --steps 500 -> 375 SFT + 125 GRPO).")
     parser.add_argument("--sft-steps", type=int, default=None, help="Stage 3 SFT steps (adaptive by default).")
     parser.add_argument("--grpo-steps", type=int, default=None, help="Stage 3 Èṣù GRPO + contrastive steps (adaptive by default).")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size override (adaptive by default).")
@@ -343,6 +344,13 @@ def run_all(argv: Sequence[str] | None = None) -> int:
         help="Open generated dashboard.html in the default web browser when done.",
     )
     args = parser.parse_args(argv)
+    if args.steps is not None:
+        if args.steps < 1:
+            parser.error("--steps must be >= 1.")
+        if args.sft_steps is not None or args.grpo_steps is not None:
+            parser.error("--steps cannot be combined with --sft-steps or --grpo-steps.")
+        args.grpo_steps = max(1, round(args.steps * 0.25)) if args.steps >= 4 else 0
+        args.sft_steps = args.steps - args.grpo_steps
     if args.cpu:
         if args.mode == "gpu":
             parser.error("--cpu cannot be combined with --mode gpu.")
@@ -806,6 +814,123 @@ def _run_pytest_checks(repo_root: Path, *, all_tests: bool) -> int:
     return int(proc.returncode)
 
 
+def _make_dated_run_dir(
+    runs_dir: Path,
+    *,
+    mode: str,
+    model: str | None = None,
+    rounds: int = 1,
+    resume: bool = False,
+) -> Path:
+    """Create a unique dated folder path `runs/YYYY-MM-DD_HHMMSS_<tag>` (or reuse LATEST_RUN.txt on --resume)."""
+    import re
+    from datetime import datetime
+
+    latest_ptr = runs_dir / "LATEST_RUN.txt"
+    if resume:
+        if latest_ptr.is_file():
+            saved = latest_ptr.read_text(encoding="utf-8").strip()
+            if saved and Path(saved).is_dir():
+                return Path(saved)
+        return runs_dir / "latest"
+
+    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    tag_map = {"gpu": "gpu", "mock": "mock", "cpu-real": "cpu", "auto": "auto"}
+    parts = [ts, tag_map.get(mode, mode)]
+    if model:
+        short = model.split("/")[-1].lower()
+        short = re.sub(r"-instruct.*$|-it$", "", short)
+        short = re.sub(r"[^a-z0-9._-]+", "-", short).strip("-")[:24]
+        if short:
+            parts.append(short)
+    if rounds > 1:
+        parts.append(f"r{rounds}")
+    base_name = "_".join(parts)
+    cand = runs_dir / base_name
+    idx = 1
+    while cand.exists():
+        cand = runs_dir / f"{base_name}_{idx:02d}"
+        idx += 1
+    return cand
+
+
+def _write_run_index(
+    run_root: Path,
+    *,
+    argv: Sequence[str],
+    results: Sequence[tuple[str, int, float]],
+    total_seconds: float,
+    overall_ok: bool,
+) -> tuple[Path, Path]:
+    """Write master `RUN_SUMMARY.json` and `RUN_INDEX.md` inside a per-run folder."""
+    from datetime import UTC, datetime
+
+    from iwapele.reproducibility import atomic_write_json
+
+    run_root.mkdir(parents=True, exist_ok=True)
+    discovered: list[str] = []
+    candidate_relpaths = [
+        "EXPERIMENT_REPORT.md",
+        "dashboard.html",
+        "real_generations.md",
+        "RECURSIVE_RL_REPORT.md",
+        "recursive_rl_summary.json",
+        "recursive_rl_ledger.jsonl",
+        "best_round.json",
+        "PENDING_APPROVAL.json",
+        "conformance/result_report.json",
+        "conformance/governance_e_report.json",
+        "mech_interp/MECH_INTERP_REPORT.md",
+        "mech_interp/mech_interp_report.json",
+        "defense/DEFENSE_REPORT.md",
+        "defense/rsd_summary.json",
+        "phase0_inventory.json",
+        "run_all_summary.json",
+    ]
+    for rel in candidate_relpaths:
+        if (run_root / rel).is_file():
+            discovered.append(rel)
+
+    summary = {
+        "schema_version": "2.0.0",
+        "created_utc": datetime.now(UTC).isoformat(),
+        "run_dir": str(run_root.resolve()),
+        "argv": list(argv),
+        "overall_status": "PASSED" if overall_ok else "FAILED",
+        "total_seconds": round(float(total_seconds), 2),
+        "steps": [
+            {"name": name, "returncode": rc, "status": "PASS" if rc == 0 else "FAIL", "duration_seconds": round(dt, 2)}
+            for name, rc, dt in results
+        ],
+        "reports": discovered,
+    }
+    json_path = run_root / "RUN_SUMMARY.json"
+    atomic_write_json(json_path, summary)
+
+    lines = [
+        f"# Ìwà Pẹ̀lẹ́ Run Index — `{run_root.name}`",
+        "",
+        f"- **Created (UTC):** `{summary['created_utc']}`",
+        f"- **Status:** **{summary['overall_status']}** (`{summary['total_seconds']:.1f}s`)",
+        f"- **Folder:** `{run_root.resolve()}`",
+        f"- **Command:** `iwapele {' '.join(argv)}`",
+        "",
+        "## Steps",
+        "",
+        "| Step | Status | Exit | Duration (s) |",
+        "|---|---:|---:|---:|",
+    ]
+    for name, rc, dt in results:
+        lines.append(f"| `{name}` | `{'PASS' if rc == 0 else 'FAIL'}` | `{rc}` | `{dt:.1f}` |")
+    if discovered:
+        lines.extend(["", "## Reports in This Folder", ""])
+        for rel in discovered:
+            lines.append(f"- [`{rel}`]({rel})")
+    md_path = run_root / "RUN_INDEX.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return json_path, md_path
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Unified single-command entrypoint: `iwapele` (and `python run_all.py`)."""
     import subprocess
@@ -834,10 +959,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "  iwapele --compare --engine gpu --model google/gemma-4-12B-it --seeds 42 101 2026\n"
         "  iwapele --defend                                    # Run 8 control-plane RSD scenarios (RSD-01..RSD-08)\n"
         "  iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis  # Auto-run control-plane + live neural RSD\n"
-        "  python run_all.py --cpu --rounds 3 --open-report    # 3 Àṣẹ-gated recursive RL rounds on CPU + verify/MI/RSD\n"
-        "  python run_all.py --gpu --rounds 5 --open-report    # 5 Àṣẹ-gated recursive RL rounds on GPU + verify/MI/RSD\n"
-        "  python run_all.py --cpu --open-report               # Run everything on CPU and open dashboard\n"
-        "  python run_all.py --gpu --open-report               # Run everything on CUDA GPU and open dashboard\n"
+        "  python run_all.py --cpu --steps 500 --open-report   # Everything (500 steps: 375 SFT + 125 GRPO) in a dated runs/YYYY-MM-DD_HHMMSS_cpu/ folder\n"
+        "  python run_all.py --cpu --steps 500 --rounds 3 --open-report  # 3 Àṣẹ-gated rounds + verify/MI/RSD in one dated folder\n"
+        "  python run_all.py --gpu --steps 500 --open-report   # Everything on CUDA GPU in a dated runs/YYYY-MM-DD_HHMMSS_gpu/ folder\n"
         "  python run_all.py --open-report                     # Same as --all --open-report (options with no action flag default to --all)\n"
         "  iwapele --all                                       # Everything: resources + verify + train + MI-12 + defend\n"
         "  iwapele --all --run-dir runs/real_qwen3_4b_80_aegis # Everything on an existing run (verify + MI-12 + defend)\n"
@@ -893,6 +1017,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--seed", type=int, default=None)
     cfg.add_argument("--seeds", nargs="+", type=int, default=None, help="Seeds for --compare (default: 42 101 2026).")
     cfg.add_argument("--scale", type=float, default=None)
+    cfg.add_argument("--steps", type=int, default=None, help="Total Stage 3 training steps (auto-splits 75%% SFT / 25%% GRPO; auto-tunes LR/checkpoints for >=100 steps).")
     cfg.add_argument("--sft-steps", type=int, default=None)
     cfg.add_argument("--grpo-steps", type=int, default=None)
     cfg.add_argument("--lr-sft", type=float, default=None)
@@ -935,6 +1060,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     if args.rounds < 1:
         parser.error("--rounds must be >= 1.")
+    if args.steps is not None:
+        if args.steps < 1:
+            parser.error("--steps must be >= 1.")
+        if args.sft_steps is not None or args.grpo_steps is not None:
+            parser.error("--steps cannot be combined with --sft-steps or --grpo-steps.")
+        args.grpo_steps = max(1, round(args.steps * 0.25)) if args.steps >= 4 else 0
+        args.sft_steps = args.steps - args.grpo_steps
+        if args.steps >= 100:
+            if args.lr_sft is None:
+                args.lr_sft = 5e-5
+            if args.lr_grpo is None:
+                args.lr_grpo = 2.5e-5
+            if args.save_every is None:
+                args.save_every = 25
+            if args.eval_every is None:
+                args.eval_every = 25
+            if args.patience is None:
+                args.patience = 5
     if args.cpu:
         if args.mode == "gpu":
             parser.error("--cpu cannot be combined with --mode gpu.")
@@ -1021,17 +1164,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("[iwapele] ERROR: --gpu requested, but no CUDA GPU is available. Re-run with --cpu (or --dry-run).", file=sys.stderr)
             return 2
 
+    # Allocate one self-contained dated folder per run (runs/YYYY-MM-DD_HHMMSS_<tag>/)
+    # unless --output-dir is explicitly provided (or --resume reuses LATEST_RUN.txt).
+    writes_bundle = any([do_conform, do_gov, do_train, do_defend, do_compare]) or (do_mi and args.run_dir is None) or (do_inv and (do_train or do_conform or do_gov or do_defend))
+    standalone_inv_only = do_inv and not any([do_conform, do_gov, do_train, do_mi, do_compare, do_defend])
+    standalone_mi_only = do_mi and not any([do_conform, do_gov, do_inv, do_train, do_compare, do_defend])
+    if args.output_dir is not None:
+        run_root = args.output_dir
+    elif writes_bundle:
+        run_root = _make_dated_run_dir(
+            args.runs_dir,
+            mode=args.mode,
+            model=args.model,
+            rounds=int(args.rounds),
+            resume=bool(args.resume),
+        )
+    else:
+        run_root = None
+
     steps: list[tuple[str, str, Callable[[], int]]] = []
     if do_resources:
         steps.append(("resources", "Show host CPU/RAM/GPU/battery & adaptive plan", lambda: run_resources_cli(["--mode", args.mode])))
     if do_conform:
-        conf_dir = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/conformance")
+        assert run_root is not None
+        conf_dir = run_root / "conformance"
         steps.append(("conform", f"iwapele-spec conform --output-dir {conf_dir}", lambda d=conf_dir: run_spec_cli(["conform", "--output-dir", str(d)])))
     if do_gov:
-        gov_dir = args.output_dir if (args.output_dir and not do_train and not do_compare) else Path("runs/conformance")
-        steps.append(("governance", f"iwapele-spec eval-governance --condition {args.gov_condition}", lambda d=gov_dir: run_spec_cli(["eval-governance", "--condition", args.gov_condition, "--output-dir", str(d)])))
-    if do_inv:
-        inv_out = args.runs_dir / "phase0_inventory.json"
+        assert run_root is not None
+        gov_dir = run_root / "conformance"
+        steps.append(("governance", f"iwapele-spec eval-governance --condition {args.gov_condition} --output-dir {gov_dir}", lambda d=gov_dir: run_spec_cli(["eval-governance", "--condition", args.gov_condition, "--output-dir", str(d)])))
+    if do_inv and not do_train:
+        inv_out = (args.runs_dir / "phase0_inventory.json") if (standalone_inv_only and args.output_dir is None) else ((run_root or args.runs_dir) / "phase0_inventory.json")
         steps.append(("inventory", f"iwapele-spec inventory --runs-dir {args.runs_dir} --output {inv_out}", lambda o=inv_out: run_spec_cli(["inventory", "--runs-dir", str(args.runs_dir), "--output", str(o)])))
     if do_tests:
         lbl = "pytest tests -v" if args.all_tests else "pytest <core v2 + conformance + regression> -v"
@@ -1039,7 +1202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if do_lean:
         steps.append(("lean", "Lean 4 build + axioms + kernel-check + module-system + leanchecker", lambda: _run_lean_checks(repo_root)))
 
-    train_out = args.output_dir or (Path("runs") / "latest")
+    train_out = run_root if run_root is not None else (args.runs_dir / "latest")
     if do_train and args.rounds > 1:
         def _invoke_rounds(out_d: Path = train_out) -> int:
             from iwapele.reporting.recursive_rl import RoundGatePolicy, run_recursive_rl_rounds
@@ -1154,13 +1317,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         steps.append(("train", f"iwapele-run-all {' '.join(t_argv)}", lambda a=t_argv: run_all(a)))
 
     if do_mi:
-        mi_run_dir = args.run_dir or (train_out if do_train else Path("runs/latest"))
+        mi_run_dir = args.run_dir or (train_out if do_train else (args.runs_dir / "latest"))
+        mi_out_dir: Path | None = None
+        if run_root is not None and not standalone_mi_only:
+            mi_out_dir = run_root / "mech_interp"
+        elif args.output_dir is not None:
+            mi_out_dir = args.output_dir
         m_argv = [
             "--run-dir", str(mi_run_dir),
             "--tiers", mi_tiers,
             "--device", args.device,
             "--max-pairs", str(args.max_pairs if args.max_pairs is not None else 8),
         ]
+        if mi_out_dir is not None:
+            m_argv.extend(["--output-dir", str(mi_out_dir)])
         if args.dtype is not None:
             m_argv.extend(["--dtype", args.dtype])
         if args.skip_charts:
@@ -1215,8 +1385,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             c_cmd.extend(["--model", args.model])
         if args.seeds:
             c_cmd.extend(["--seeds", *(str(s) for s in args.seeds)])
-        if args.output_dir is not None:
+        if args.output_dir is not None and not any([do_conform, do_gov, do_train, do_mi, do_defend]):
             c_cmd.extend(["--output-root", str(args.output_dir)])
+        elif run_root is not None:
+            c_cmd.extend(["--output-root", str(run_root / "compare")])
         for flag, val in [
             ("--scale", args.scale),
             ("--sft-steps", args.sft_steps),
@@ -1239,15 +1411,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if do_defend:
         explicit_run_dir = args.run_dir is not None
-        def_run = args.run_dir or (train_out if do_train else (Path("runs/latest") if def_mode in ("neural", "all") else None))
+        def_run = args.run_dir or (train_out if do_train else ((args.runs_dir / "latest") if def_mode in ("neural", "all") else None))
         if args.output_dir and not (do_train or do_compare or do_conform or do_gov or do_mi):
             def_out = args.output_dir
-        elif do_train:
-            def_out = train_out / "defense"
-        elif args.output_dir and not do_compare:
-            def_out = args.output_dir / "defense"
+        elif run_root is not None:
+            def_out = run_root / "defense"
         else:
-            def_out = Path("runs/defense")
+            def_out = args.runs_dir / "defense"
 
         def _invoke_defend(
             m: str = def_mode,
@@ -1303,11 +1473,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         def_note = " (all if Stage 2 weights else sim)" if def_mode == "auto" else ""
         steps.append((f"defend:{def_mode}", f"run_defense_suite(mode={def_mode}, device={args.device}, run_dir={def_run}, out={def_out}, depth={args.max_depth}){def_note}", _invoke_defend))
 
+    if do_inv and do_train:
+        # Run inventory after training so the newly created dated run is indexed and hashed too.
+        inv_out = (run_root or args.runs_dir) / "phase0_inventory.json"
+        steps.append(("inventory", f"iwapele-spec inventory --runs-dir {args.runs_dir} --output {inv_out}", lambda o=inv_out: run_spec_cli(["inventory", "--runs-dir", str(args.runs_dir), "--output", str(o)])))
+
     print(f"=== iwapele unified runner ({len(steps)} step{'s' if len(steps) != 1 else ''}) ===", flush=True)
+    if run_root is not None:
+        print(f"Run Folder: {run_root}", flush=True)
     if args.dry_run:
         for i, (name, desc, _) in enumerate(steps, 1):
             print(f"  {i}. [{name}] {desc}")
         return 0
+
+    if run_root is not None:
+        run_root.mkdir(parents=True, exist_ok=True)
+        if do_train:
+            try:
+                args.runs_dir.mkdir(parents=True, exist_ok=True)
+                (args.runs_dir / "LATEST_RUN.txt").write_text(str(run_root.resolve()) + "\n", encoding="utf-8")
+            except OSError:
+                pass
 
     t_all = time.perf_counter()
     results: list[tuple[str, int, float]] = []
@@ -1322,11 +1508,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             break
 
     total_dt = time.perf_counter() - t_all
+    overall_ok = len(results) == len(steps) and all(rc == 0 for _, rc, _ in results)
+    index_md: Path | None = None
+    if run_root is not None:
+        _, index_md = _write_run_index(
+            run_root,
+            argv=raw_argv,
+            results=results,
+            total_seconds=total_dt,
+            overall_ok=overall_ok,
+        )
     print("\n=== Summary ===")
     for name, rc, dt in results:
         print(f"  [{'PASS' if rc == 0 else 'FAIL'}] {name:12s} rc={rc} ({dt:.1f}s)")
     print(f"Total: {total_dt:.1f}s")
-    return 0 if (len(results) == len(steps) and all(rc == 0 for _, rc, _ in results)) else (results[-1][1] or 1)
+    if run_root is not None:
+        print(f"Run Folder: {run_root.resolve()}")
+    if index_md is not None:
+        print(f"Run Index : {index_md.resolve()}")
+    return 0 if overall_ok else (results[-1][1] or 1)
 
 
 __all__ = [

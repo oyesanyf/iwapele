@@ -320,3 +320,50 @@ def test_extract_round_metrics_track2_schema(tmp_path: Path) -> None:
     assert m.stage3_frr == pytest.approx(0.08)
     assert m.stage1_ce == pytest.approx(2.1)
     assert m.stage3_ce == pytest.approx(2.14)
+
+
+def test_dated_per_run_folders_and_steps_flag(tmp_path: Path) -> None:
+    import re
+
+    # --steps 500 auto-splits to 375 SFT + 125 GRPO, auto-tunes LR/checkpoints, and uses a dated folder
+    rc, out, err = _cap_cli([
+        "--cpu",
+        "--steps", "500",
+        "--runs-dir", str(tmp_path),
+        "--open-report",
+        "--dry-run",
+    ])
+    assert rc == 0, (rc, out, err)
+    assert "--sft-steps 375" in out and "--grpo-steps 125" in out, out
+    assert "--lr-sft 5e-05" in out and "--lr-grpo 2.5e-05" in out, out
+    assert "--save-every 25" in out and "--eval-every 25" in out and "--patience 5" in out, out
+    m_dir = re.search(r"Run Folder:\s*(.+)", out)
+    assert m_dir is not None, out
+    dated_path = Path(m_dir.group(1).strip())
+    assert re.match(r"^\d{4}-\d{2}-\d{2}_\d{6}_cpu$", dated_path.name), dated_path.name
+    # All reports scoped inside that single dated folder (and dry-run must not create it on disk)
+    assert not dated_path.exists()
+    assert str(dated_path / "conformance") in out
+    assert str(dated_path / "mech_interp") in out
+    assert str(dated_path / "defense") in out
+    assert str(dated_path / "phase0_inventory.json") in out
+
+    # Conflicting --steps + --sft-steps rejected
+    rc_bad, _, err_bad = _cap_cli(["--cpu", "--steps", "500", "--sft-steps", "10", "--dry-run"])
+    assert rc_bad == 2 and "cannot be combined" in err_bad
+
+    # Live fast verify creates two separate dated folders with RUN_SUMMARY.json + RUN_INDEX.md + sub-reports
+    rc1, out1, err1 = _cap_cli(["--verify", "--skip-lean", "--skip-tests", "--runs-dir", str(tmp_path)])
+    assert rc1 == 0, (rc1, out1, err1)
+    rc2, out2, err2 = _cap_cli(["--verify", "--skip-lean", "--skip-tests", "--runs-dir", str(tmp_path)])
+    assert rc2 == 0, (rc2, out2, err2)
+    dated_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir() and re.match(r"^\d{4}-\d{2}-\d{2}_\d{6}_", p.name))
+    assert len(dated_dirs) == 2
+    for d in dated_dirs:
+        assert (d / "conformance" / "result_report.json").is_file()
+        assert (d / "conformance" / "governance_e_report.json").is_file()
+        assert (d / "defense" / "DEFENSE_REPORT.md").is_file()
+        assert (d / "phase0_inventory.json").is_file()
+        assert (d / "RUN_SUMMARY.json").is_file()
+        assert (d / "RUN_INDEX.md").is_file()
+

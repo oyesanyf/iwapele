@@ -38,14 +38,14 @@ Observe (live telemetry + architecture map)
 Use the single unified `iwapele` command:
 
 ```powershell
-# Run EVERYTHING in one command on CPU or GPU (resources + verify + train + MI-12 + RSD)
-python run_all.py --cpu --open-report
-python run_all.py --gpu --open-report
+# Run EVERYTHING in one command — each run writes all reports into its own dated folder (runs/YYYY-MM-DD_HHMMSS_<mode>/)
+python run_all.py --cpu --steps 500 --open-report
+python run_all.py --gpu --steps 500 --open-report
 
 # Governed multi-round offline recursive RL (fresh Stage 2 peak -> Stage 3 -> Àṣẹ gate -> next round)
-python run_all.py --cpu --rounds 3 --open-report
+python run_all.py --cpu --steps 500 --rounds 3 --open-report
 python run_all.py --gpu --rounds 5 --require-approval --open-report
-# Resume a paused run after inspecting RECURSIVE_RL_REPORT.md:
+# Resume a paused run after inspecting RUN_INDEX.md / RECURSIVE_RL_REPORT.md (auto-reuses LATEST_RUN.txt):
 python run_all.py --gpu --rounds 5 --require-approval --resume --approve-next-round
 
 # Run EVERYTHING on an existing saved run without retraining (verify + MI-12 + live neural RSD)

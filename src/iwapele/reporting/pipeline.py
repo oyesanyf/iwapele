@@ -491,12 +491,19 @@ def run_all_experiment(
     else:
         from iwapele.reward.grpo_trainer import run_stage3_pipeline
 
+        gpu_max_steps = (
+            (int(grpo_steps) if grpo_steps is not None else int(sft_steps))
+            if (resolved_mode == "gpu" and (grpo_steps is not None or sft_steps is not None))
+            else None
+        )
         rc_s3 = run_stage3_pipeline(
             config_bundle=bundle,
             output_dir=out_root / "stage3",
             phase="all",
             stage2_checkpoint=resolved_s2_ckpt if resolved_mode == "gpu" else None,
             mock=(resolved_mode == "mock"),
+            max_steps_override=gpu_max_steps,
+            max_new_tokens_override=max_new_tokens if resolved_mode == "gpu" else None,
             condition=condition,
             rubric=rubric,
             matched_control_of=matched_control_of,
