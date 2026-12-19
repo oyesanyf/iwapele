@@ -5,6 +5,7 @@
 Experimental protocol and reproducible research codebase implementing Femi Oyesanya's *"Ìwà Pẹ̀lẹ́ and Cross-Cultural Relational Alignment: Redirecting Probabilistic Guesswork Toward Equitable Norms Through Stewardship-Gated Reinforcement Learning"*.
 
 ### Documentation Index
+- **[docs/MANUSCRIPT_V2_1.md](docs/MANUSCRIPT_V2_1.md)** — Full Manuscript v2.1 (research protocol, normative engineering spec, Lean 4 proofs, two-plane Recursive Self-Defense, governed multi-round RL, and exploratory pilot results).
 - **[docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md](docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md)** — Three-tier safety removal/reconstruction protocol, dual-use safeguards, Tier 1–3 mechanistic interpretability (`MI-01–MI-08`), matched Condition `C` vs. `D` results, and honest empirical verdict.
 - **[docs/SPEC_V2_CONFORMANCE.md](docs/SPEC_V2_CONFORMANCE.md)** — Manuscript v2.0 requirement-to-code map (`T01–T24` release gate, zero-ML control plane, Condition `E`, v2 piecewise reward/metrics, hypotheses `H1–H7`).
 - **[docs/RECURSIVE_SELF_DEFENSE.md](docs/RECURSIVE_SELF_DEFENSE.md)** — Two-plane Recursive Self-Defense (RSD), Lean 4 monotonicity/termination proofs, reversible clipped-ramp neural hooks, governed multi-round offline RL (`--rounds N`), and live benchmarks.
