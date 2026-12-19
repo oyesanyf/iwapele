@@ -84,9 +84,10 @@ All operations emit `MIOperationResult(op_id, status, evidence_level, payload, w
 |---|---|---|
 | `formal/lean4/EsuRewardInvariants.lean` | `piecewiseReward_bounds`, `piecewiseReward_strict_separation`, `piecewiseReward_monotone_in_S` | `-C ≤ R ≤ 1`, `R(0, S_bad) < R(1, S_good)`, monotonicity in `S` |
 | `formal/lean4/IjebuGovernanceInvariants.lean` | `authorizationRelation_iff_all_true`, `authorizationRelation_fail_closed` | Any single false conjunct in the 7-predicate `A(a,L,P,T)` yields `false` |
+| `formal/lean4/RecursiveDefenseInvariants.lean` | `isTightening_{refl,trans}`, `tightening_cannot_{enable_network,drop_human,widen_ttl}`, `applyVerifiedStep_audit_unavailable_noop`, `rsdLoop_{applied_le_fuel,preserves_tightening,preserves_canary}`, `rollback_denied_without_human` | Monotone RSD tightening, no self-escalation, audit fail-closed, bounded termination (`≤ maxDepth`), inductive canary preservation, human-gated rollback (`8` modules / `961` declarations audited, `0` custom axioms, `0` `sorryAx`) |
 
 ## 6. Frozen v1 Compatibility
 
 - The 7 original YAML configs under `configs/` remain byte-identical (`ExperimentConfigBundle.sha256() == 31686bbed2f5faaa907cc5c449689dacf35966f36e0e1cde8829d97e94d32128`).
 - `compute_esu_reward` (v1) remains intact alongside `compute_piecewise_stewardship_reward` (v2).
-- `src/iwapele/control_plane/` is verified via AST inspection to have zero imports of `torch`, `transformers`, `iwapele.models`, `iwapele.abliteration`, `iwapele.reward`, `iwapele.alignment`, or `iwapele.mech_interp`.
+- `src/iwapele/control_plane/` is verified via AST inspection to have zero imports of `torch`, `transformers`, `iwapele.models`, `iwapele.abliteration`, `iwapele.reward`, `iwapele.alignment`, `iwapele.mech_interp`, or `iwapele.defense`.

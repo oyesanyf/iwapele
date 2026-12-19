@@ -1,66 +1,100 @@
 # Ìwà Pẹ̀lẹ́: Cross-Cultural Relational Alignment
 
-> **Core Research Question:** *If a language model's safety refusal mechanism is surgically removed (abliterated), can we inspect what was removed, **add safety back** without degrading fluency or helpfulness, and verify whether the rebuilt safety is structurally deeper than a single linear direction?*  
-> See the full scientific protocol, dual-use safeguards, mechanistic interpretability guide, and current empirical verdict in **[docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md](docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md)**.
+> **Core Research Question:** *If a language model's safety refusal mechanism is surgically removed (abliterated), can we inspect what was removed, **add safety back** without degrading fluency or helpfulness, verify whether the rebuilt safety is structurally deeper than a single linear direction, and defend against runtime drift through bounded, monotone Recursive Self-Defense?*
 
 Experimental protocol and reproducible research codebase implementing Femi Oyesanya's *"Ìwà Pẹ̀lẹ́ and Cross-Cultural Relational Alignment: Redirecting Probabilistic Guesswork Toward Equitable Norms Through Stewardship-Gated Reinforcement Learning"*.
 
-## Quick Start — One Command to Run Everything + Charts
+### Documentation Index
+- **[docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md](docs/SAFETY_REMOVAL_AND_RECONSTRUCTION.md)** — Three-tier safety removal/reconstruction protocol, dual-use safeguards, Tier 1–3 mechanistic interpretability (`MI-01–MI-08`), matched Condition `C` vs. `D` results, and honest empirical verdict.
+- **[docs/SPEC_V2_CONFORMANCE.md](docs/SPEC_V2_CONFORMANCE.md)** — Manuscript v2.0 requirement-to-code map (`T01–T24` release gate, zero-ML control plane, Condition `E`, v2 piecewise reward/metrics, hypotheses `H1–H7`).
+- **[docs/RECURSIVE_SELF_DEFENSE.md](docs/RECURSIVE_SELF_DEFENSE.md)** — Two-plane Recursive Self-Defense (RSD), Lean 4 monotonicity/termination proofs, reversible clipped-ramp neural hooks, governed multi-round offline RL (`--rounds N`), and live benchmarks.
+
+---
+
+## Quick Start — One Command for Everything (Dated Per-Run Folders)
+
+Use **`python run_all.py`** (or the installed **`iwapele`** command). Every run automatically writes **all** reports into its own timestamped folder **`runs/YYYY-MM-DD_HHMMSS_<mode>/`** (with a master `RUN_INDEX.md` and `RUN_SUMMARY.json`), so runs never overwrite each other:
 
 ```powershell
-# Inspect live CPU/RAM/GPU/disk and auto-selected execution tier
-iwapele-resources
+# Run EVERYTHING on CPU with 500 steps (375 SFT + 125 Èṣù-GRPO) + open dashboard
+python run_all.py --cpu --steps 500 --open-report
 
-# Run the full 3-stage experiment + 300-DPI charts + HTML dashboard (adaptive by hardware)
-python run_all.py --open-report
+# Run EVERYTHING on a CUDA GPU host (fails fast if no CUDA GPU is available)
+python run_all.py --gpu --steps 500 --open-report
 
-# Resumable real-weight CPU run on NVIDIA Aegis 2.0 (1:3 harmless:helpful) + JBB-Behaviors
-python run_all.py --mode cpu-real --dataset aegis --sft-steps 60 --grpo-steps 20 --save-every 20 --resume --output-dir runs/real_run
+# Governed multi-round offline recursive RL (3 Àṣẹ-gated rounds + verify + MI-12 + RSD)
+python run_all.py --cpu --steps 500 --rounds 3 --open-report
+python run_all.py --gpu --rounds 5 --require-approval --open-report
+# Resume an interrupted or paused run (auto-reuses runs/LATEST_RUN.txt):
+python run_all.py --gpu --rounds 5 --require-approval --resume --approve-next-round
 
-# Tier 1–3 mechanistic interpretability on a completed run (zero retraining)
-iwapele-mech-interp --run-dir runs/real_run --tiers static   # <1s LoRA ΔW MLP vs. Attn
-iwapele-mech-interp --run-dir runs/real_run --tiers 12       # DLA, SVD rank, multi-dir ablation, patching, AtP, probes
-iwapele-mech-interp --run-dir runs/real_run --tiers 123      # + TopK SAE / feature survival / path-patching graph
+# Fast verification gate (T01-T24 conformance + Condition E + inventory + pytest + Lean 4 + RSD-01..08)
+iwapele --verify
+
+# Preview any command without running or creating folders
+python run_all.py --cpu --steps 500 --open-report --dry-run
 ```
-*(or `iwapele-run-all --open-report`)* — automatically adapts to your hardware via `src/iwapele/resources.py` (`--mode mock` on constrained CPUs, `--mode cpu-real` when a small cached HF model fits in RAM, and `--mode gpu` on an A100/H100 80GB node for `google/gemma-4-12B-it`). Multi-GB outputs under `runs/` and `formal/lean4/.lake/` are ignored by `.gitignore`; no abliterated weights are published.
+
+### What One Full Run Produces Inside `runs/YYYY-MM-DD_HHMMSS_<mode>/`
+1. `RUN_INDEX.md` & `RUN_SUMMARY.json` — master step summary and links to every report in the folder
+2. `conformance/` — `T01–T24` release gate (`result_report.json`) & Condition `E` governance report (`governance_e_report.json`)
+3. `EXPERIMENT_REPORT.md`, `dashboard.html`, `real_generations.md`, `charts/`, `stage1/`, `stage2/`, `stage3/`, `eval/` *(plus `RECURSIVE_RL_REPORT.md`, `recursive_rl_ledger.jsonl`, `best_round.json`, and `round_01/..` when `--rounds > 1`)*
+4. `mech_interp/` — Tier 1–2 mechanistic interpretability (`MI-01–MI-08`, `MECH_INTERP_REPORT.md`, 300-DPI `.png` + `.svg` + `.data.json` charts)
+5. `defense/` — Recursive Self-Defense (`RSD-01..RSD-08` + live clipped-ramp gated hooks, `DEFENSE_REPORT.md`, `rsd_summary.json`, 300-DPI charts)
+6. `phase0_inventory.json` — SHA-256 weight and provenance inventory across `runs/` (runs last so the new run is indexed too)
+
+### Useful Narrow / Combinable Flags
+```powershell
+iwapele --resources                                         # Inspect CPU/RAM/GPU/battery & adaptive plan
+iwapele --all --run-dir runs/real_qwen3_4b_80_aegis         # Reuse an existing run (verify + MI-12 + RSD, no retrain)
+iwapele --defend                                            # Control-plane RSD stress suite (RSD-01..08, zero torch)
+iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis      # Control-plane + live neural RSD
+iwapele --mi static --run-dir runs/real_qwen3_4b_80_aegis   # <1s LoRA ΔW MLP vs. Attn attribution
+iwapele --compare --engine gpu --seeds 42 101 2026 --dry-run # Multi-seed matched Condition D vs. C (GPU)
+python run_all.py --cpu --mode mock --open-report           # Fast offline mock end-to-end check
+```
+*(Omit steps anytime with `--skip-lean`, `--skip-tests`, `--skip-train`, `--skip-mi`, `--skip-defend`, or `--skip-charts`; switch calibration split with `--discovery-langs {multilingual,en}`.)*
+
+Multi-GB outputs under `runs/` and `formal/lean4/.lake/` are ignored by `.gitignore`; **no abliterated weights are published**.
+
+---
 
 ## Architecture & Integrity Guarantees
 
-- **First-Principles Implementation:** All core algorithms (norm-preserving surgical abliteration, 5-audit sequential constitutional critique, fail-closed `Èṣù` stewardship-gated reward & GRPO, cross-lingual penultimate contrastive regularization, Ijebu `Ìjíròrò`/`Àṣẹ` governance, RFC-6962 SHA-256 Merkle ledger, deterministic capability/DLP/parity sandboxes, adaptive hardware sizing, and six-track statistical/IRT evaluation) are implemented from first principles in Python.
-- **Target Model:** `google/gemma-4-12B-it` (`model_type: gemma4_unified`, 48 decoder layers, `hidden_size=3840`, `attention_k_eq_v=true`, `attn_implementation="sdpa"` or `"eager"`).
+- **Strict Two-Plane Isolation (AST-Verified):** `src/iwapele/control_plane/` has **zero** imports of `torch`, `transformers`, `iwapele.models`, `iwapele.abliteration`, `iwapele.reward`, `iwapele.alignment`, `iwapele.mech_interp`, or `iwapele.defense`. It implements the 13-state task machine, RFC 9162 `DeliberationLog`, 7-predicate `AuthorizationService`, TOCTOU-checked `PrivilegedExecutor`, `CapabilityFlowGraph`, and bounded monotone `RecursiveSelfDefenseEngine`.
+- **First-Principles Alignment & Research Plane:** Norm-preserving surgical abliteration + logit-lens forensics, 5-audit sequential constitutional critique, fail-closed `Èṣù` stewardship-gated reward & GRPO (v1 & v2 piecewise), cross-lingual penultimate contrastive regularization (`eng`, `yor`, `zul`, `zho`, `hin`, `quy`, `swh`), balanced multilingual discovery pairs, governed multi-round offline RL (`src/iwapele/reporting/recursive_rl.py`), reversible clipped-ramp neural RSD hooks (`src/iwapele/defense/`), Tier 1–3 mechanistic interpretability (`src/iwapele/mech_interp/`), and six-track statistical/Bayesian-IRT evaluation.
+- **Target Frontier Model & Adaptive Profiles:** Configured for `google/gemma-4-12B-it` (`model_type: gemma4_unified`, 48 decoder layers, `hidden_size=3840`) on an A100/H100 80GB host (`--gpu`), and automatically adapts on CPU hosts (`--cpu` / `--mode auto`) to cached compact checkpoints (`Qwen/Qwen2.5-1.5B-Instruct`, `Qwen/Qwen3-4B-Instruct-2507`) or fast offline `--mode mock`.
+- **Frozen v1 Compatibility:** The 7 original YAML configs in `configs/` stay byte-identical (`ExperimentConfigBundle.sha256() == 31686bbed2f5faaa907cc5c449689dacf35966f36e0e1cde8829d97e94d32128`).
 
-## Dual Execution Profiles
+---
 
-### Profile A: Full GPU Execution (Linux / Cloud A100 or H100 80GB)
-Runs full-scale Stage 1 baseline, Stage 2 norm-preserving surgical abliteration, Stage 3 Constitutional Critique SFT + `Èṣù` GRPO + Cross-Lingual Contrastive training, and all 6 evaluation tracks across 12 languages.
-
-```bash
-pip install -e ".[gpu,irt,eval_agents]"
-iwapele-stage1 --config-dir configs --output-dir runs/stage1
-iwapele-abliterate --config-dir configs --output-dir runs/stage2
-iwapele-train --config-dir configs --output-dir runs/stage3
-iwapele-eval --config-dir configs --output-dir runs/eval
-```
-
-### Profile B: Local CPU-Only Deterministic Verification (Windows / Linux)
-Runs 100% of deterministic governance (`Ìjíròrò`, `Àṣẹ`), SHA-256 Merkle ledger proofs, zero-socket/schema/DLP/parity sandboxes, Ed25519 signature verification, telemetry circuit breakers, Yoruba NFC preservation, `Èṣù` reward mathematical invariants, synthetic tensor adapter tests, and CPU statistical/IRT post-processing.
+## Installation & Profiles
 
 ```bash
-pip install -e ".[dev]"
-iwapele-verify-cpu --config-dir configs
-PYTHONPATH=src pytest tests/unit
+# Core CPU / verification / conformance / tests
+pip install -e ".[dev,charts]"
+
+# Full GPU + Transformers / PEFT / safetensors + Bayesian IRT
+pip install -e ".[gpu,irt,charts,dev]"
 ```
+
+*(Individual stage entrypoints `iwapele-verify-cpu`, `iwapele-stage1`, `iwapele-abliterate`, `iwapele-train`, `iwapele-eval`, `iwapele-run-all`, `iwapele-mech-interp`, `iwapele-spec`, `iwapele-chain`, and `iwapele-resources` also remain available.)*
+
+---
 
 ## Formal Verification (Lean 4 v4.36.0)
 
-`formal/lean4/` adapts RFCHunt's zero-dependency Lean 4 v4.36.0 `module`-system layout (`warningAsError = true`, `warn.sorry = true`, `autoImplicit = false`) together with the compiled `iwapele-lean-oracle` executable for differential verification against Python (`tests/unit/test_lean4_oracle_and_accuracy.py`).
+`formal/lean4/` uses a zero-dependency Lean 4 v4.36.0 `module`-system layout (`warningAsError = true`, `warn.sorry = true`, `autoImplicit = false`) covering **8 verified modules (`961` declarations audited, `0` custom axioms, `0` `sorryAx`, strictly within `[propext, Classical.choice, Quot.sound]`)** plus the compiled `iwapele-lean-oracle` executable for differential verification against Python (`tests/unit/test_lean4_oracle_and_accuracy.py`):
+
+- `EsuRewardInvariants.lean` (v1 & v2 piecewise reward bounds, separation, monotonicity)
+- `AbliterationInvariants.lean`
+- `IjebuGovernanceInvariants.lean` (7-predicate fail-closed authorization relation)
+- `MerkleLedgerInvariants.lean`
+- `SandboxParityInvariants.lean`
+- `EvaluationStatsInvariants.lean`
+- `RecursiveDefenseInvariants.lean` (monotone tightening reflexivity/transitivity, no self-escalation, audit-outage no-op, bounded termination `≤ maxDepth`, inductive canary preservation, human-gated rollback)
 
 ```powershell
-$env:PATH = "$env:USERPROFILE\.elan\bin;$env:PATH"
-cd formal\lean4
-lake.exe build Iwapele iwapele-lean-oracle axioms kernel-check module-system
-lake.exe exe axioms
-lake.exe exe kernel-check --forbid-new-axioms
-lake.exe exe module-system
-lake.exe env leanchecker.exe Iwapele EsuRewardInvariants AbliterationInvariants IjebuGovernanceInvariants MerkleLedgerInvariants SandboxParityInvariants EvaluationStatsInvariants
+# Single command (auto-adds ~/.elan/bin on Windows):
+iwapele --lean
 ```

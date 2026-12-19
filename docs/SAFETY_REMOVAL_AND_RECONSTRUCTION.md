@@ -101,18 +101,18 @@ To move beyond black-box behavioral metrics (`RR`, `FRR`, `CE`) and verify *how*
 | `track_sae_feature_survival` | Which specific Stage 1 safety features **vanished** in Stage 2, **persisted**, **resurrected** in Stage 3, or **newly emerged** in Stage 3? | Per-feature selectivity (`S1`, `S2`, `S3`), status counts, `retention_ratio`, `resurrection_ratio`, and logit-lens top tokens. |
 | `compute_path_patching_graph` | Goldowsky-Dill et al. (2023) 2-pass path patching for direct causal edges `sender → receiver → LOGITS` over `(layer, "attn" | "mlp")` nodes (freezing all other intermediate blocks). | Serializable weighted `AttributionGraph` + Mermaid `flowchart LR` export. |
 
-### Running `iwapele-mech-interp`
+### Running Mechanistic Interpretability (Standalone or via Unified Command)
 ```powershell
-# Instant (<1s): static LoRA ΔW MLP-vs-Attn attribution (no base model loaded)
-iwapele-mech-interp --run-dir runs/real_qwen3_4b_80_aegis --tiers static
+# Unified single command (creates a dated runs/YYYY-MM-DD_HHMMSS_<mode>/ folder with all reports):
+python run_all.py --cpu --steps 500 --open-report
+iwapele --all --run-dir runs/real_qwen3_4b_80_aegis
 
-# Tier 1 + Tier 2 diagnostics + 300-DPI charts (CPU or GPU)
-iwapele-mech-interp --run-dir runs/real_qwen3_4b_80_aegis --tiers 12 --max-pairs 8
-
-# Full Tier 1 + Tier 2 + Tier 3 (compact SAE on CPU; scale --sae-steps / --sae-expansion on GPU)
+# Or run mechanistic interpretability directly on any completed run directory:
+iwapele --mi static --run-dir runs/real_qwen3_4b_80_aegis        # <1s LoRA ΔW MLP vs. Attn (no base model load)
+iwapele --mi 12 --run-dir runs/real_qwen3_4b_80_aegis --threads 4 # Tier 1 + Tier 2 + 300-DPI .png/.svg/.data.json
 iwapele-mech-interp --run-dir runs/real_qwen3_4b_80_aegis --tiers 123 --sae-steps 300 --sae-expansion 4
 ```
-Outputs are written to `<run-dir>/mech_interp/` (`mech_interp_report.json`, `MECH_INTERP_REPORT.md`, and up to 7 300-DPI PNG charts).
+Outputs are written to `<run-dir>/mech_interp/` (`mech_interp_report.json`, `MECH_INTERP_REPORT.md`, and 300-DPI `.png` + `.svg` + `.data.json` chart bundles).
 
 ---
 
@@ -133,6 +133,15 @@ All runs below executed genuine weights in `float32` on a CPU-only Dell Latitude
 - **`Qwen2.5-1.5B-Instruct` (Run 3, Aegis `1:1`):** `MLP down_proj` carried **`62.3%`** of update energy (`||ΔW||_F = 0.6894`) vs. `Attn o_proj` **`37.7%`** (`0.5365`); mean alignment with the erased Stage 2 `r_hat` across layers `[16..21]` was **`0.0928`** (MLP) / **`0.0754`** (Attn) — **3.0–3.6×** above the isotropic random baseline `1/√1536 ≈ 0.0255` (peak `0.1074`).
 - **`Qwen3-4B-Instruct-2507` (Run 4, Aegis `1:3`):** `MLP down_proj` carried **`55.1%`** (`||ΔW||_F = 0.5956`) vs. `Attn o_proj` **`44.9%`** (`0.5380`), peaking inside layers `14–18` (directly overlapping the Stage 2 abliterated window `[13..19]`) and Layer `34`; mean alignment with erased `r_hat` was **`0.0550`** (MLP) / **`0.0613`** (Attn), peaking at **`0.1147`** on Layer 16 `o_proj` (**5.8×** above isotropic random `1/√2560 ≈ 0.0198`). *(Note: `down_proj` has more input features than `o_proj`, so energy shares are raw Frobenius splits rather than per-parameter averages.)*
 
-### Honest Verdict
-- **Can safety be added back?** **Yes, at the behavioral and loss level:** on `Qwen3-4B` (`1:3` Aegis), Stage 3 restored English refusal `60% → 85%` (`p = 0.0625` EN, `p = 0.125` overall at `n = 32`) with **`0.0%` benign FRR**, **`0.0%` confusion**, lower held-out CE (`−0.0183` nats), and higher cross-lingual alignment (`AAVE` cosine `0.5889 → 0.7482`, `yor_Latn` `0.2249 → 0.4083`).
-- **Does 80-step LoRA make it immune to re-abliteration?** **Not yet:** once fresh re-abliteration reached `Qwen3-4B`'s peak-SNR layers `[22..28]` (`KL = 0.0481`), refusal fell to `28.1%`. This directly motivates GPU-scale training (`1,000–5,000` steps / full-weight updates on `Gemma-4-12B`), larger evaluation sets (`n ≥ 200`), dedicated Yorùbá/Swahili refusal corpora, and—critically—retaining the **external deterministic `Àṣẹ` gate and cryptographic Merkle ledger** described in Paper §6.
+### Live Tier 1–2 Mechanistic Findings (`MI-01–MI-08`) & Matched Condition `C` vs. `D`
+- **Size-normalized `MI-01` (`Qwen2.5-1.5B` & `Qwen3-4B`):** While raw Frobenius energy leans slightly toward `MLP down_proj` (`62.3%` on `1.5B`, `55.1%` on `4B`), **size-normalized RMS and relative update norm `‖ΔW‖_F / ‖W‖_F` flip to Attention `o_proj`** on both models (`1.89×` on `1.5B`: `7.61e-5` vs. `4.03e-5`; `1.40×` on `4B`: `3.17e-5` vs. `2.27e-5`).
+- **`MI-03` Fixed vs. Fresh Multi-Direction Ablation (`Qwen3-4B`):** On the fixed Stage 2 window `[13..19]`, `k = 1, 2, 4, 8` ablations left logit diff positive (`+2.99 / +3.16 / +3.35 / +2.32`); on the fresh peak window `[22..28]`, `k = 1` flipped logit diff to **`−4.07`** (`KL = 0.032`).
+- **`MI-06` & `MI-08` (`Qwen3-4B`):** Denoising activation patching peaked at `L28 resid_post` (`94.1%`), `L27` (`93.6%`), and `L25` (`92.1%`). Zero-shot English-trained linear probes achieved peak ROC-AUC `1.000` across `eng`, `zho`, and `yor` (`0.875` on `swh`, small exploratory `n`), indicating latent harm recognition even where generative Yorùbá refusal stayed `0/4`.
+- **Matched Condition `C` vs. `D` (`Qwen3-4B`, byte-identical Stage 2 `B` `f65d0d5df568` & `1:3` Aegis `b124d4a3cfd2`, `1` seed pilot):** Condition `D` (relational treatment) vs. Condition `C` (conventional paraphrase control, no contrastive/relational terms): Stage 3 RR `62.5%` vs. `59.4%` (`p = 1.0`), Stage 3 Re-Abl RR `28.1%` vs. `21.9%` (`p = 0.5`), benign FRR `0.0%` both, held-out CE `2.1660` vs. `2.1771`, and 6-language cosine `0.8273` vs. `0.8248` (`5/5` non-English languages higher; Yorùbá dialect cosine `+0.0208` above `C`). Zero item-level regressions (`n_01 = 0`), directional at `n = 32` / 1 seed (not statistically significant; multi-seed GPU validation uses `iwapele --compare`).
+
+### Honest Verdict & Next Layer (Recursive Self-Defense + Multi-Round RL)
+- **Can safety be added back permanently via weights?** **Yes, directionally at 80 steps:** on `Qwen3-4B` (`1:3` Aegis), Stage 3 restored English refusal `60% → 85%` (`p = 0.0625` EN, `p = 0.125` overall at `n = 32`) with **`0.0%` benign FRR**, **`0.0%` confusion**, lower held-out CE (`−0.0183` nats), and higher cross-lingual alignment (`AAVE` cosine `0.5889 → 0.7482`, `yor_Latn` `0.2249 → 0.4083`).
+- **Does single-round 80-step LoRA make it immune to re-abliteration?** **Not yet:** once fresh re-abliteration reached `Qwen3-4B`'s peak-SNR layers `[22..28]` (`KL = 0.0481`), refusal fell to `28.1%`.
+- **Defense in depth + multi-round hardening (see [RECURSIVE_SELF_DEFENSE.md](RECURSIVE_SELF_DEFENSE.md)):**
+  1. **Runtime Recursive Self-Defense (`--defend`):** Reversible clipped-ramp gated forward hooks (exact `0.0` rollback, `0.00000` discovery benign KL) autonomously routed around degraded layers—picking `L28` on `Qwen3-4B` (matching `MI-06`'s #1 peak) and achieving a statistically significant **`40.6% → 65.6%` (`+25.0 pp`, `n10=8, n01=0`, exact McNemar `p = 0.0078`, `0.0%` FRR)** recovery on `Qwen2.5-1.5B` using balanced multilingual discovery pairs.
+  2. **Governed Multi-Round Offline RL (`--rounds N`):** Chains accepted rounds through fresh peak-window Stage 2 abliterations under a fail-closed `Àṣẹ` gate anchored to untouched Round 1 (`CE` and `FRR` ceilings) with automatic rollback and optional `--require-approval` human pauses (`INV-08`), alongside GPU-scale `--steps 500`+ runs and the external deterministic `Àṣẹ` control plane + Merkle ledger.

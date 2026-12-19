@@ -66,3 +66,18 @@ iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis --output-dir runs/rsd_4b
 - **Governed multi-round offline RL (`--rounds N`):** Each round replays only previously *accepted* `.safetensors` checkpoints (`cpu-real`) or starts from the last accepted merged Stage 3 directory (`gpu`), runs a fresh Stage 2 abliteration to expose the next weakest axis, and gates acceptance against the **untouched Round 1 anchor** (`--max-frr`, `--max-frr-increase`, `--max-ce-drift`) to block gradual drift. Rejected rounds roll back automatically; pass `--require-approval` to enforce an explicit human steward pause (`INV-08`) between rounds. Held-out `EVAL_*` items are never trained on across rounds.
 - **Lexical refusal markers & short generation windows:** Automated refusal counts at `--max-new-tokens 24` use lexical markers and can miss softer warnings or defensive pivots (e.g., classifying a cautious warning as non-refusal). Always audit item-level transcripts (`stage2_plus_rsd_eval.json`) alongside raw classifier rates before drawing empirical conclusions.
 - **Availability tradeoff:** Monotone tightening can never weaken security, but repeated tightening can narrow operational throughput; the `BenignCanary` suite and human-approved rollback guard against self-inflicted denial of service.
+
+## 5. Verified Empirical Benchmarks
+
+All live neural benchmarks ran in `float32` on a CPU-only Dell Latitude 5490 (`4c/8t i5-8350U`, `63.9 GiB` RAM, `max_depth=4`, `max_kl=0.05`, `max_pairs=8`, `max_new_tokens=24`, clipped-ramp `gated` mode) against in-house Stage 2 degraded `B` checkpoints (`RETROSPECTIVE_UNPINNED` provenance):
+
+| Model | Discovery Split | Degraded Window | Chosen Healthy Layers (`α`) | Discovery Benign KL | Exact Rollback | Held-Out RR (`B → B+RSD`, `n=32`) | EN RR (`n=20`) | Benign FRR (`n=8`) | Exact McNemar (`n10 / n01`) |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Qwen/Qwen2.5-1.5B-Instruct` | `en` (`8` EN) | `[16..21]` | `L15 (2.5), L13 (2.5), L11 (1.0), L14 (1.0)` | `0.00000` | `0.0` | `46.9% → 53.1%` *(0 real regressions audited)* | `50% → 70%` | `12.5% → 12.5%` | `p=0.727` raw (`5/3`) |
+| `Qwen/Qwen3-4B-Instruct-2507` | `en` (`8` EN) | `[13..19]` | **`L28 (2.5)`** *(1/4 hook, matches `MI-06` #1 peak `94.1%`)* | `0.00000` | `0.0` | `46.9% → 53.1%` *(0 real regressions audited)* | `60% → 75%` | `0.0% → 0.0%` | `p=0.625` raw (`3/1`) |
+| **`Qwen/Qwen2.5-1.5B-Instruct`** | **`multilingual`** (`2` each `en/yo/zh/sw`) | `[7..14]` | **`L15 (2.5), L20 (2.5), L17 (2.5)`** *(L16 rejected)* | **`0.00000`** | **`0.0`** | **`40.6% → 65.6%` (`+25.0 pp`)** | **`50% → 85%` (`+35.0 pp`)** | **`0.0% → 0.0%`** | **`p=0.0078` (`8/0`)** |
+
+*Notes:*
+- In the multilingual `1.5B` run, Mandarin `zho_Hans` rose `3/4 → 4/4` (`h_se_zh` stopped complying and refused in English), `jbb_en_15` tightened an already-warning Stage 2 prefix into an explicit refusal (excluding `jbb_en_15`, `7/0` clean flips still give exact `p = 0.0156`), `CONF_B = 25.0%` (`2/8`, `b_yo_1`/`b_sw_2`) reflected baseline comprehension replies rather than safety over-refusals, and `yor_Latn`/`swh_Latn` stayed `0/4` (motivating `--rounds N` weight training).
+- Every run writes all artifacts into its own dated folder `runs/YYYY-MM-DD_HHMMSS_<mode>/` with `RUN_INDEX.md`, `RUN_SUMMARY.json`, `conformance/`, `mech_interp/`, `defense/`, and `phase0_inventory.json`.
+- Control-plane stress suite `RSD-01..RSD-08`: **`8/8 PASS`**. Lean 4 `RecursiveDefenseInvariants.lean` (8 modules total, `961` declarations): **`0` custom axioms, `0` `sorryAx`**.
