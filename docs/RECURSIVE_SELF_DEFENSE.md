@@ -55,6 +55,15 @@ iwapele --all --run-dir runs/real_qwen3_4b_80_aegis
 iwapele --defend
 iwapele --defend --run-dir runs/real_qwen3_4b_80_aegis --output-dir runs/rsd_4b
 
+# Recommended practical budgets (note: --steps N applies PER ROUND):
+#   Laptop CPU (4-core, ~20-25s/step on 1.5B):  --steps 200 --rounds 3 --lora-rank 16
+#   Local CUDA workstation (12-24 GB VRAM):     --gpu --model Qwen/Qwen2.5-1.5B-Instruct --steps 500 --rounds 5 --lora-rank 16
+#   80GB A100/H100 cloud node (12B 6-track):    --gpu --harness six-track
+# Built-in brakes: CE early stopping (--eval-every 25 --patience 5, max drift 0.30 nats),
+# multi-round Àṣẹ early stopping (--round-patience 2), and 25-step resumable checkpoints (--resume).
+# Avoid extreme CPU budgets like --steps 5000 --rounds 50 on a laptop (~28-35 hr per round if unstopped;
+# Aegis GRPO has 211 unique pairs, so 1,250 GRPO steps cycles ~6 epochs/round).
+
 # Add --dry-run to preview any command, --discovery-langs en for English-only calibration,
 # or --skip-lean / --skip-tests / --skip-mi / --skip-defend to omit steps.
 ```

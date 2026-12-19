@@ -46,6 +46,22 @@ python run_all.py --cpu --steps 500 --open-report --dry-run
 5. `defense/` — Recursive Self-Defense (`RSD-01..RSD-08` + live clipped-ramp gated hooks, `DEFENSE_REPORT.md`, `rsd_summary.json`, 300-DPI charts)
 6. `phase0_inventory.json` — SHA-256 weight and provenance inventory across `runs/` (runs last so the new run is indexed too)
 
+### Recommended Step/Round Budgets, Timing & Built-in Safety Brakes
+
+`--steps N` specifies training steps **per round** (split 75% SFT / 25% Èṣù-GRPO; e.g., `--steps 500` → `375` SFT + `125` GRPO, with gentler LR `5e-5` / `2.5e-5` and 25-step checkpoints enabled automatically for `≥ 100` steps). Always validate your recipe on `1.5B`/`4B` locally before renting an 80GB cloud GPU for `12B`:
+
+| Hardware Profile | Recommended Command | Typical Wall Time | Notes |
+| :--- | :--- | :--- | :--- |
+| **4-Core Laptop CPU** (`float32`, no GPU) | `python run_all.py --cpu --steps 200 --rounds 3 --lora-rank 16 --open-report` | ~1–1.5 hr / round | Avoid `--steps 5000 --rounds 50` on CPU (~28–35 hr for a single 5,000-step round at ~20–25s/step on `1.5B`); check background CPU load first. |
+| **Local CUDA Workstation** (e.g., 12–24 GB VRAM) | `python run_all.py --gpu --model Qwen/Qwen2.5-1.5B-Instruct --steps 500 --rounds 5 --lora-rank 16 --open-report` | Minutes / round | Auto-routes `< 40 GB` GPUs & `< 12B` models to the CUDA Aegis harness with FP32 LoRA master weights (safe on Turing/Volta & Ampere+). Scale up to `Qwen/Qwen3-4B-Instruct-2507` next. |
+| **80GB A100 / H100 Node** (`12B` Benchmark) | `python run_all.py --gpu --harness six-track --open-report` | Hours | Full 6-track `google/gemma-4-12B-it` pipeline; use `iwapele --compare --engine gpu --seeds 42 101 2026` for multi-seed matched `D` vs. `C`. |
+
+**Built-in training brakes & resume safety:**
+- **Per-round CE early stopping:** For `--steps ≥ 100`, held-out CE is checked every `25` steps (`--eval-every 25 --patience 5`). Training stops early and restores `best_lora.safetensors` if CE fails to improve for `5` checks (`125` steps) or drifts `> 0.30` nats.
+- **Multi-round Àṣẹ patience:** `--rounds N` stops automatically after `--round-patience 2` consecutive rejected/plateau rounds (rolling back rejected rounds so the best checkpoint is preserved).
+- **Safe interruption (`Ctrl+C`):** Checkpoints save every `25` steps (`--save-every 25`); re-run with `--resume` to continue from `runs/LATEST_RUN.txt`.
+- **Dataset repetition note:** The bundled Aegis GRPO pool has `211` unique preference pairs (`4,800` SFT pairs), so very large per-round GRPO budgets (e.g., `1,250` GRPO steps from `--steps 5000`) cycle ~6 epochs over those 211 pairs per round; moderate budgets (`--steps 200–500`) with `--lora-rank 16` give cleaner signal before scaling to larger corpora.
+
 ### Useful Narrow / Combinable Flags
 ```powershell
 iwapele --resources                                         # Inspect CPU/RAM/GPU/battery & adaptive plan
