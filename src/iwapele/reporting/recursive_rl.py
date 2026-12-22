@@ -525,6 +525,8 @@ def run_recursive_rl_rounds(
         from iwapele.reporting.pipeline import run_all_experiment
 
         eff_model = gpu_model if (mode == "gpu" and gpu_model is not None) else model_id
+        call_kw = dict(extra_kw)
+        call_kw.setdefault("resume", bool(resume and r_idx == start_round))
         return int(
             run_all_experiment(
                 config_dir=cfg_dir,
@@ -538,7 +540,7 @@ def run_recursive_rl_rounds(
                 discovery_langs=discovery_langs,
                 open_report=False,
                 repo_root=repo_root,
-                **extra_kw,
+                **call_kw,
             )
         )
 

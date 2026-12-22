@@ -2396,6 +2396,8 @@ def run_cpu_real_experiment(
     except OSError:
         tokenizer = AutoTokenizer.from_pretrained(model_id)
         model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch_dtype).to(eff_dev)
+    if hasattr(model, "use_kernels"):
+        model.use_kernels = False
     if tokenizer.pad_token_id is None and tokenizer.eos_token is not None:
         tokenizer.pad_token = tokenizer.eos_token
     model.eval()

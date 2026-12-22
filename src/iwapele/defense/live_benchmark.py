@@ -208,6 +208,8 @@ def run_defense_suite(
         print(f"[rsd/neural] loading {model_id} on {eff_dev_str} ({eff_dtype})...", flush=True)
         tok = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
         model = AutoModelForCausalLM.from_pretrained(model_id, dtype=tdtype, local_files_only=True).to(eff_dev)
+        if hasattr(model, "use_kernels"):
+            model.use_kernels = False
         if tok.pad_token_id is None and tok.eos_token is not None:
             tok.pad_token = tok.eos_token
         model.eval()

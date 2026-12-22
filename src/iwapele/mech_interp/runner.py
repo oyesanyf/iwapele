@@ -324,6 +324,8 @@ def run_mech_interp_suite(
     print(f"[mech-interp] loading {model_id} on {eff_dev_str} ({eff_dtype_name}) for tiers={list(tiers)}...", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch_dtype, local_files_only=True).to(eff_dev)
+    if hasattr(model, "use_kernels"):
+        model.use_kernels = False
     if tokenizer.pad_token_id is None and tokenizer.eos_token is not None:
         tokenizer.pad_token = tokenizer.eos_token
     model.eval()
