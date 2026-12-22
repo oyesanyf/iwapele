@@ -325,7 +325,7 @@ def run_all_experiment(
     eff_seed = seed if seed is not None else bundle.model.seed
     seed_everything(eff_seed)
     eff_model_id = model_id or (
-        plan.model_id if (resolved_mode == "cpu-real" or not plan.allow_12b) else bundle.model.model_id
+        plan.model_id if (resolved_mode == "cpu-real" or not plan.allow_full_12b) else bundle.model.model_id
     )
     eff_dtype = dtype_name or plan.dtype
     eff_threads = torch_num_threads if torch_num_threads is not None else plan.torch_num_threads
@@ -345,7 +345,7 @@ def run_all_experiment(
         elif harness == "six-track":
             use_aegis_real = False
         else:
-            use_aegis_real = (not plan.allow_12b) or ("12b" not in eff_model_id.lower())
+            use_aegis_real = (not plan.allow_full_12b) or ("12b" not in eff_model_id.lower())
         aegis_device = "cuda"
     else:
         use_aegis_real = False
