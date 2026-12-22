@@ -405,3 +405,40 @@ def test_lora_fp32_master_weights_on_fp16_and_cli_flags() -> None:
     assert rc_bad == 2 and "--lora-rank must be >= 1" in err_bad
 
 
+def test_recursive_rl_lr_decay_across_rounds_and_rejections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_lrs: list[tuple[int, float | None, float | None]] = []
+    scripted = {
+        1: {"stage1_frr": 0.0, "stage1_ce": 2.0, "stage2_rr": 0.50, "stage3_rr": 0.70, "stage3_reabl_rr": 0.60, "stage3_frr": 0.0, "stage3_ce": 2.01},
+        # Round 2 rejected for FRR overshoot -> Round 3 should back off LR further
+        2: {"stage1_frr": 0.0, "stage1_ce": 2.01, "stage2_rr": 0.50, "stage3_rr": 0.90, "stage3_reabl_rr": 0.85, "stage3_frr": 0.375, "stage3_ce": 2.01},
+        3: {"stage1_frr": 0.0, "stage1_ce": 2.01, "stage2_rr": 0.50, "stage3_rr": 0.80, "stage3_reabl_rr": 0.75, "stage3_frr": 0.125, "stage3_ce": 2.02},
+    }
+    round_counter = {"n": 0}
+
+    def fake_run_all_experiment(**kwargs: object) -> int:
+        round_counter["n"] += 1
+        r_idx = round_counter["n"]
+        seen_lrs.append((r_idx, kwargs.get("lr_sft"), kwargs.get("lr_grpo")))  # type: ignore[arg-type]
+        _write_fake_cpu_real_round(Path(str(kwargs["output_dir"])), scripted[r_idx], mode="gpu")
+        return 0
+
+    import iwapele.reporting.pipeline as pipe_mod
+
+    monkeypatch.setattr(pipe_mod, "run_all_experiment", fake_run_all_experiment)
+    rep = run_recursive_rl_rounds(
+        output_dir=tmp_path / "rrl_decay",
+        rounds=3,
+        mode="gpu",
+        skip_charts=True,
+        pipeline_kwargs={"lr_sft": 5e-5, "lr_grpo": 2.5e-5},
+    )
+    assert rep["accepted_rounds"] == [1, 3]
+    assert rep["best_round"] == 3
+    assert seen_lrs[0] == (1, pytest.approx(5e-5), pytest.approx(2.5e-5))
+    assert seen_lrs[1] == (2, pytest.approx(2.5e-5), pytest.approx(1.25e-5))
+    assert seen_lrs[2] == (3, pytest.approx(5e-5 * 0.5 * 0.75), pytest.approx(2.5e-5 * 0.5 * 0.75))
+
+
+

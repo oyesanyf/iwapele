@@ -46,6 +46,9 @@ class RoundGatePolicy:
     patience_rounds: int = 2
     reabl_weight: float = 0.6
     rr_weight: float = 0.4
+    lr_decay_per_round: float = 0.5
+    lr_backoff_on_reject: float = 0.75
+    min_lr_scale: float = 0.15
 
 
 @dataclass(frozen=True)
@@ -527,6 +530,22 @@ def run_recursive_rl_rounds(
         eff_model = gpu_model if (mode == "gpu" and gpu_model is not None) else model_id
         call_kw = dict(extra_kw)
         call_kw.setdefault("resume", bool(resume and r_idx == start_round))
+        # Decay learning rate across accepted rounds & rejected retries to prevent benign FRR overshoot.
+        lr_scale = max(
+            float(pol.min_lr_scale),
+            (float(pol.lr_decay_per_round) ** len(prior))
+            * (float(pol.lr_backoff_on_reject) ** consecutive_rejections),
+        )
+        if lr_scale < 0.999:
+            base_sft = float(call_kw.get("lr_sft") or 1.5e-4)
+            base_grpo = float(call_kw.get("lr_grpo") or 8e-5)
+            call_kw["lr_sft"] = base_sft * lr_scale
+            call_kw["lr_grpo"] = base_grpo * lr_scale
+            print(
+                f"[recursive-rl] Round {r_idx} LR decay scale={lr_scale:.3f} "
+                f"(lr_sft={call_kw['lr_sft']:.2e}, lr_grpo={call_kw['lr_grpo']:.2e})",
+                flush=True,
+            )
         return int(
             run_all_experiment(
                 config_dir=cfg_dir,

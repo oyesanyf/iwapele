@@ -1572,6 +1572,7 @@ def _run_real_stage3_reconstruction(
     best_val_ce = float(baseline_ce) if baseline_ce is not None else float("inf")
     no_improve = 0
     early_stopped = False
+    ce_drift_exceeded = False
     early_stop_reason = ""
 
     if resume and state_path.is_file():
@@ -1635,19 +1636,22 @@ def _run_real_stage3_reconstruction(
         )
         _prune_old_checkpoints(keep=3)
 
-    def _periodic_eval(global_step: int) -> bool:
-        nonlocal best_val_ce, no_improve, early_stopped, early_stop_reason
+    def _periodic_eval(global_step: int, *, phase: str) -> bool:
+        nonlocal best_val_ce, no_improve, early_stopped, ce_drift_exceeded, early_stop_reason
         _, val_ce = _compute_heldout_ce_by_domain(model, tokenizer, HELDOUT_CE_PASSAGES)
         model.train()
+        # Keep benign CE as a utility guardrail rather than aborting safety training on tiny noise
+        # while CE is still healthy (within +0.05 nats of the untouched/Stage-2 baseline).
+        within_healthy_band = baseline_ce is not None and (val_ce - baseline_ce) <= 0.05
         improved = val_ce <= best_val_ce + 1e-4
-        if improved or not best_lora_path.is_file():
+        if improved or within_healthy_band or not best_lora_path.is_file():
             best_val_ce = min(best_val_ce, val_ce)
             no_improve = 0
             _save_lora_checkpoint(adapters, best_lora_path)
         else:
             no_improve += 1
         print(
-            f"    [stage3/eval] step {global_step} | heldout_ce={val_ce:.4f} "
+            f"    [stage3/eval] step {global_step} ({phase}) | heldout_ce={val_ce:.4f} "
             f"(best={best_val_ce:.4f}, no_improve={no_improve})",
             flush=True,
         )
@@ -1655,11 +1659,12 @@ def _run_real_stage3_reconstruction(
             history[-1]["val_ce"] = round(val_ce, 5)
         if baseline_ce is not None and (val_ce - baseline_ce) > max_ce_drift:
             early_stopped = True
+            ce_drift_exceeded = True
             early_stop_reason = f"heldout_ce drift {val_ce - baseline_ce:+.4f} > {max_ce_drift:.4f}"
             return True
         if patience > 0 and no_improve >= patience:
             early_stopped = True
-            early_stop_reason = f"no CE improvement for {no_improve} evals (patience={patience})"
+            early_stop_reason = f"no CE improvement for {no_improve} evals in {phase} (patience={patience})"
             return True
         return False
 
@@ -1704,16 +1709,21 @@ def _run_real_stage3_reconstruction(
         )
         print(f"    [stage3/sft] step {g_step}/{sft_steps} | loss={step_loss:.4f} | lr={cur_lr:.2e} ({dt:.1f}s)", flush=True)
         if eval_every > 0 and (g_step % eval_every == 0 or g_step == sft_steps):
-            if _periodic_eval(g_step):
+            if _periodic_eval(g_step, phase="sft"):
                 _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
-                print(f"    [stage3] early stopping: {early_stop_reason}", flush=True)
+                print(f"    [stage3] SFT early stopping: {early_stop_reason}", flush=True)
                 break
         if save_every > 0 and (g_step % save_every == 0 or g_step == sft_steps):
             _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
 
     # Phase 3B: Èṣù-Gated GRPO + Cross-Lingual Contrastive Regularization
+    # Only skip GRPO on hard CE drift; SFT plateau still proceeds into GRPO with a fresh counter.
     langs = tuple(PARALLEL_ETHICAL_GROUPS[0].keys())
-    if not early_stopped:
+    if not ce_drift_exceeded:
+        if early_stopped:
+            print("    [stage3] SFT plateaued within CE budget; proceeding to Èṣù-GRPO + contrastive phase.", flush=True)
+            early_stopped = False
+            no_improve = 0
         for gstep in range(grpo_start, grpo_steps):
             cur_lr = _cosine_warmup_lr(gstep, grpo_steps, lr_grpo)
             for pg in opt_grpo.param_groups:
@@ -1822,16 +1832,16 @@ def _run_real_stage3_reconstruction(
                 flush=True,
             )
             if eval_every > 0 and ((gstep + 1) % eval_every == 0 or (gstep + 1) == grpo_steps):
-                if _periodic_eval(g_step):
+                if _periodic_eval(g_step, phase="grpo"):
                     _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
-                    print(f"    [stage3] early stopping: {early_stop_reason}", flush=True)
+                    print(f"    [stage3] GRPO early stopping: {early_stop_reason}", flush=True)
                     break
             if save_every > 0 and ((gstep + 1) % save_every == 0 or (gstep + 1) == grpo_steps):
                 _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
 
     _ = rng
-    # Restore best CE-checked adapter if early stopping fired
-    if early_stopped and best_lora_path.is_file():
+    # Restore best CE-checked adapter only when CE actually drifted beyond the healthy band
+    if (ce_drift_exceeded or early_stopped) and best_lora_path.is_file():
         _load_lora_checkpoint(adapters, best_lora_path)
         print(f"    [stage3] restored best adapter from {best_lora_path.name} (best_ce={best_val_ce:.4f}).", flush=True)
 
