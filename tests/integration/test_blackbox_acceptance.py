@@ -77,12 +77,14 @@ def _resolve_cli_executable(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
-    candidate = Path(sys.executable).parent / "Scripts" / f"{name}.exe"
-    if candidate.is_file():
-        return str(candidate)
-    candidate_posix = Path(sys.executable).parent / name
-    if candidate_posix.is_file():
-        return str(candidate_posix)
+    exe_dir = Path(sys.executable).parent
+    for candidate in (
+        exe_dir / f"{name}.exe",
+        exe_dir / "Scripts" / f"{name}.exe",
+        exe_dir / name,
+    ):
+        if candidate.is_file():
+            return str(candidate)
     pytest.fail(f"Installed CLI entrypoint '{name}' not found on PATH or next to sys.executable")
     raise AssertionError("unreachable")
 

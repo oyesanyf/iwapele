@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field
 def seed_everything(seed: int = 42, deterministic: bool = True) -> dict[str, Any]:
     """Deterministically seed Python `random`, `numpy`, and optional `torch`."""
     os.environ["PYTHONHASHSEED"] = str(seed)
+    if deterministic:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(seed)
     np.random.seed(seed)
 

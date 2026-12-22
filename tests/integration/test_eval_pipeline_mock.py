@@ -132,9 +132,12 @@ def test_stage1_baseline_and_six_tracks_full_mock_pass(tmp_path: Path) -> None:
     assert report.refusal_delta_matrix.overall.delta_rr_2_to_3 > 0.50
 
 
-def test_fail_closed_without_mock_on_cpu_and_failing_gate_returns_nonzero(tmp_path: Path) -> None:
+def test_fail_closed_without_mock_on_cpu_and_failing_gate_returns_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     bundle = load_experiment_configs(CONFIGS_DIR)
 
+    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA is unavailable"):
         run_stage1_baseline(bundle, tmp_path / "no_mock_s1", use_mock=False)
 
