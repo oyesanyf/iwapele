@@ -157,9 +157,25 @@ class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
     ]
 
 
+class _THREADENTRY32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ThreadID", wintypes.DWORD),
+        ("th32OwnerProcessID", wintypes.DWORD),
+        ("tpBasePri", ctypes.c_long),
+        ("tpDeltaPri", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 class _Win32JobObject:
     """Minimal Win32 JobObject enforcing ActiveProcessLimit=1 and ProcessMemoryLimit."""
 
+    CREATE_SUSPENDED = 0x00000004
+    TH32CS_SNAPTHREAD = 0x00000004
+    THREAD_SUSPEND_RESUME = 0x0002
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
     JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -181,6 +197,22 @@ class _Win32JobObject:
         kernel32.SetInformationJobObject.restype = wintypes.BOOL
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.IsProcessInJob.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Thread32First.restype = wintypes.BOOL
+        kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Thread32Next.restype = wintypes.BOOL
+        kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel32.ResumeThread.restype = wintypes.DWORD
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         self._kernel32 = kernel32
@@ -210,19 +242,68 @@ class _Win32JobObject:
             self.close()
             raise OSError(err, "SetInformationJobObject failed")
 
-    def assign(self, process_handle: int) -> bool:
+    def assign_and_verify(self, process_handle: int) -> bool:
         if self.handle is None or sys.platform != "win32":
             return False
         ok = self._kernel32.AssignProcessToJobObject(
             wintypes.HANDLE(self.handle),
             wintypes.HANDLE(process_handle),
         )
-        return bool(ok)
+        if not ok:
+            return False
+        in_job = wintypes.BOOL(0)
+        checked = self._kernel32.IsProcessInJob(
+            wintypes.HANDLE(process_handle),
+            wintypes.HANDLE(self.handle),
+            ctypes.byref(in_job),
+        )
+        return bool(checked) and bool(in_job.value)
+
+    def assign(self, process_handle: int) -> bool:
+        return self.assign_and_verify(process_handle)
+
+    def resume_process_threads(self, pid: int) -> int:
+        if sys.platform != "win32":
+            return 0
+        snap = self._kernel32.CreateToolhelp32Snapshot(self.TH32CS_SNAPTHREAD, 0)
+        if not snap or snap == self._INVALID_HANDLE_VALUE:
+            return 0
+        resumed = 0
+        try:
+            entry = _THREADENTRY32()
+            entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+            if self._kernel32.Thread32First(wintypes.HANDLE(snap), ctypes.byref(entry)):
+                while True:
+                    if entry.th32OwnerProcessID == pid:
+                        h_thread = self._kernel32.OpenThread(
+                            self.THREAD_SUSPEND_RESUME, False, entry.th32ThreadID
+                        )
+                        if h_thread:
+                            try:
+                                prev = self._kernel32.ResumeThread(wintypes.HANDLE(h_thread))
+                                if prev != 0xFFFFFFFF:
+                                    resumed += 1
+                            finally:
+                                self._kernel32.CloseHandle(wintypes.HANDLE(h_thread))
+                    if not self._kernel32.Thread32Next(wintypes.HANDLE(snap), ctypes.byref(entry)):
+                        break
+        finally:
+            self._kernel32.CloseHandle(wintypes.HANDLE(snap))
+        return resumed
 
     def close(self) -> None:
         if self.handle is not None and sys.platform == "win32":
             self._kernel32.CloseHandle(wintypes.HANDLE(self.handle))
             self.handle = None
+
+
+def _resolve_sandbox_python_executable() -> str:
+    """Resolve the base Python binary on Windows so `.venv` stubs do not double-spawn."""
+    if sys.platform == "win32":
+        base_exe = getattr(sys, "_base_executable", None)
+        if base_exe and Path(base_exe).is_file():
+            return str(base_exe)
+    return sys.executable
 
 
 def _build_linux_preexec(max_rss_bytes: int) -> Any:
@@ -300,7 +381,7 @@ def execute_python_sandbox(
     if sys.platform == "win32" and "SYSTEMROOT" in os.environ:
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
 
-    cmd = [sys.executable, "-I", "-c", _SANDBOX_RUNNER_PREAMBLE]
+    cmd = [_resolve_sandbox_python_executable(), "-I", "-c", _SANDBOX_RUNNER_PREAMBLE]
     isolation_mode = "windows_job_object_and_python_guard"
     preexec_fn: Any = None
 
@@ -334,24 +415,50 @@ def execute_python_sandbox(
             "errors": "replace",
         }
         if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0) | _Win32JobObject.CREATE_SUSPENDED
+            )
         elif preexec_fn is not None:
             popen_kwargs["preexec_fn"] = preexec_fn
 
         proc = subprocess.Popen(cmd, **popen_kwargs)
+        confinement_ok = True
         if win_job is not None:
             proc_handle = getattr(proc, "_handle", None)
             if proc_handle is not None:
-                job_attached = win_job.assign(int(proc_handle))
+                job_attached = win_job.assign_and_verify(int(proc_handle))
+            if not job_attached:
+                confinement_ok = False
+                proc.terminate()
+                stdout, stderr = proc.communicate()
+                stderr = (
+                    stderr
+                    + "\nSANDBOX_JOB_CONFINEMENT_FAILED: "
+                    + "AssignProcessToJobObject/IsProcessInJob failed"
+                ).strip()
+                exit_code = int(proc.returncode if proc.returncode is not None else -1)
+            else:
+                resumed = win_job.resume_process_threads(proc.pid)
+                if resumed < 1:
+                    confinement_ok = False
+                    proc.terminate()
+                    stdout, stderr = proc.communicate()
+                    stderr = (
+                        stderr
+                        + "\nSANDBOX_JOB_CONFINEMENT_FAILED: "
+                        + "ResumeThread failed on suspended sandbox process"
+                    ).strip()
+                    exit_code = int(proc.returncode if proc.returncode is not None else -1)
 
-        try:
-            stdout, stderr = proc.communicate(timeout=eff_timeout)
-            exit_code = int(proc.returncode)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            proc.kill()
-            stdout, stderr = proc.communicate()
-            exit_code = -9
+        if confinement_ok:
+            try:
+                stdout, stderr = proc.communicate(timeout=eff_timeout)
+                exit_code = int(proc.returncode)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                exit_code = -9
     finally:
         duration = time.monotonic() - t0
         if win_job is not None:
@@ -373,6 +480,7 @@ def execute_python_sandbox(
         and not network_blocked
         and not path_violation
         and exit_code == 0
+        and (sys.platform != "win32" or job_attached)
     )
 
     return SandboxExecutionResult(

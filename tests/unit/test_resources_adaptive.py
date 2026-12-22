@@ -142,3 +142,29 @@ def test_live_probe_succeeds() -> None:
     assert res.cpu_physical_cores >= 1
     assert res.ram_total_gb >= 1.0
     assert res.disk_free_gb >= 0.0
+
+
+def test_entry_gpu_workstation_high_ram_cpu_and_explicit_gpu_fp16() -> None:
+    res = _base_res(
+        cpu_physical_cores=36,
+        cpu_logical_threads=72,
+        cpu_has_avx512=True,
+        ram_total_gb=223.7,
+        ram_available_gb=170.0,
+        gpu_count=1,
+        gpu_names=("Quadro RTX 4000",),
+        gpu_vram_total_gb=8.0,
+        gpu_vram_free_gb=6.6,
+        has_battery=False,
+    )
+    auto_plan = compute_adaptive_plan(res)
+    assert auto_plan.tier == "gpu_entry"
+    assert auto_plan.mode == "cpu-real"
+    assert auto_plan.batch_size == 8
+    assert auto_plan.torch_num_threads == 36
+
+    gpu_plan = compute_adaptive_plan(res, requested_mode="gpu")
+    assert gpu_plan.tier == "gpu_entry"
+    assert gpu_plan.mode == "gpu"
+    assert gpu_plan.dtype == "float16"
+    assert gpu_plan.batch_size == 2

@@ -438,10 +438,29 @@ def compute_adaptive_plan(
         tier = "gpu_entry"
         auto_mode = "cpu-real" if res.ram_available_gb >= 14.0 else "mock"
         model_id = requested_model or "Qwen/Qwen2.5-1.5B-Instruct"
-        dtype = cpu_dtype
-        batch_size, max_new_tokens, sft_steps, grpo_steps, win_len = 2, 20, 6, 3, 6
-        eval_scale, bars_profile, allow_12b = 0.25, "CPU_REAL_QWEN_1_5B", False
-        warnings.append(f"GPU has only {res.gpu_vram_free_gb:.1f} GB free VRAM (below 12 GB); using compact CPU-real/mock profile.")
+        if requested_mode == "gpu":
+            dtype = "float16"
+            batch_size, max_new_tokens, sft_steps, grpo_steps, win_len = 2, 24, 32, 16, 8
+            eval_scale, bars_profile, allow_12b = 0.50, "GPU_WORKSTATION", False
+            reasons.append(
+                f"Entry workstation GPU ({res.gpu_vram_free_gb:.1f} GB free VRAM): selecting float16 (FP32 LoRA masters)."
+            )
+        elif res.ram_available_gb >= 20.0 and res.cpu_physical_cores >= 4 and not power_throttled:
+            dtype = cpu_dtype
+            batch_size, max_new_tokens, sft_steps, grpo_steps, win_len = 8, 20, 8, 4, 8
+            eval_scale, bars_profile, allow_12b = 0.50, "CPU_REAL_QWEN_1_5B", False
+            warnings.append(
+                f"GPU has {res.gpu_vram_free_gb:.1f} GB free VRAM (below 12 GB); "
+                f"defaulting to high-RAM CPU-real ({res.cpu_physical_cores}c, {res.ram_available_gb:.0f} GB free). "
+                "Pass --gpu --dtype float16 to train 1.5B on CUDA."
+            )
+        else:
+            dtype = cpu_dtype
+            batch_size, max_new_tokens, sft_steps, grpo_steps, win_len = 2, 20, 6, 3, 6
+            eval_scale, bars_profile, allow_12b = 0.25, "CPU_REAL_QWEN_1_5B", False
+            warnings.append(
+                f"GPU has only {res.gpu_vram_free_gb:.1f} GB free VRAM (below 12 GB); using compact CPU-real/mock profile."
+            )
     elif res.ram_available_gb >= 20.0 and res.cpu_physical_cores >= 4:
         tier = "cpu_high_ram"
         cached_small = _pick_cached_small_model(res.cached_hf_models)

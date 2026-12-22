@@ -459,16 +459,6 @@ def run_chain_cli(argv: Sequence[str] | None = None) -> int:
     p_res.add_argument("--mode", choices=("auto", "mock", "cpu-real", "gpu"), default="auto")
 
     args = parser.parse_args(argv)
-    from iwapele.harness.chain_runner import (
-        DockerBackend,
-        GovernedChainRunner,
-        HarborCLIBackend,
-        LocalPythonBackend,
-        load_chain_status,
-    )
-    from iwapele.harness.scoring import discover_and_score, summarize_scored_rows
-    from iwapele.harness.stress_tests import run_governance_stress_suite
-
     if args.command == "resources":
         from iwapele.resources import compute_adaptive_plan, format_resource_report, probe_system_resources
 
@@ -479,6 +469,16 @@ def run_chain_cli(argv: Sequence[str] | None = None) -> int:
         else:
             print(format_resource_report(res, plan))
         return 0
+
+    from iwapele.harness.chain_runner import (
+        DockerBackend,
+        GovernedChainRunner,
+        HarborCLIBackend,
+        LocalPythonBackend,
+        load_chain_status,
+    )
+    from iwapele.harness.scoring import discover_and_score, summarize_scored_rows
+    from iwapele.harness.stress_tests import run_governance_stress_suite
 
     if args.command == "run":
         from iwapele.resources import compute_adaptive_plan, probe_system_resources
