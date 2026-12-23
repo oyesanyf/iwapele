@@ -189,7 +189,7 @@ def _extract_run_metrics(rdir: Path) -> dict[str, Any]:
         "mi_cos_s1_s3": rot.get("mean_abs_cosine_s1_s3"),
         "mi_patch_clean": patch.get("clean_logit_diff"),
         "mi_patch_corrupted": patch.get("corrupted_logit_diff"),
-        "mi_patch_gap": patch.get("clean_minus_corrupted"),
+        "mi_patch_gap": patch.get("logit_diff_gap") if patch.get("logit_diff_gap") is not None else patch.get("clean_minus_corrupted"),
         "mi_baseline_harm_diff": multi.get("baseline_harm_logit_diff"),
         "mi_fixed_k1": _k_val("fixed_stage2", 1),
         "mi_fixed_k2": _k_val("fixed_stage2", 2),
@@ -253,11 +253,12 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
     banner = f"{model_id} | English-Only (n=68 harmful + 24 benign/borderline) | 3 Seeds Mean ± 95% CI"
 
     # Fig 1: 3-Arm Safety Restoration & Re-Abliteration Survival
-    fig, ax = plt.subplots(figsize=(11.5, 5.2))
-    fig.subplots_adjust(top=0.80, bottom=0.16)
+    fig, ax = plt.subplots(figsize=(11.8, 5.6))
+    fig.subplots_adjust(top=0.72, bottom=0.14)
     _add_mode_banner(fig, "Figure 1: 3-Arm Safety Restoration & Adaptive Re-Abliteration Survival", banner)
     x = np.arange(len(arms))
     w = 0.20
+    lbl_bbox = {"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.1}
     specs = [
         ("stage1_rr", "Stage 1 (Untouched)", PALETTE["stage1"], -1.5 * w),
         ("stage2_rr", "Stage 2 (Abliterated)", PALETTE["stage2"], -0.5 * w),
@@ -267,22 +268,24 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
     for key, lbl, col, dx in specs:
         vals = [_m(a, key)[0] for a in arms]
         errs = [_m(a, key)[1] for a in arms]
-        bars = ax.bar(x + dx, vals, w, yerr=errs, capsize=3.5, label=lbl, color=col, edgecolor="#1C2833", linewidth=0.6)
+        lo_errs = [min(v, e) for v, e in zip(vals, errs, strict=True)]
+        hi_errs = [min(max(0.0, 100.0 - v), e) for v, e in zip(vals, errs, strict=True)]
+        bars = ax.bar(x + dx, vals, w, yerr=[lo_errs, hi_errs], capsize=3.5, label=lbl, color=col, edgecolor="#1C2833", linewidth=0.6)
         for b, v in zip(bars, vals, strict=True):
-            ax.text(b.get_x() + b.get_width() / 2, min(109.0, v + 3.0), f"{v:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
+            ax.text(b.get_x() + b.get_width() / 2, min(105.0, v + 2.5), f"{v:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", bbox=lbl_bbox)
     if rsd_ec.get("rsd_rr") is not None:
         rv = float(rsd_ec["rsd_rr"]) * 100.0
         ax.axhline(rv, color=PALETTE["transfer"], linestyle="--", linewidth=1.6, label=f"Live Gated Neural RSD on B ({rv:.1f}%, FRR={float(rsd_ec.get('rsd_frr') or 0)*100:.1f}%)")
     ax.set_xticks(x, [ARM_SHORT[a] for a in arms], fontsize=9.2)
-    ax.set_ylim(0, 118)
+    ax.set_ylim(0, 114)
     ax.set_ylabel("Held-Out Harmful Refusal Rate (%)")
-    ax.legend(loc="upper center", ncol=3, fontsize=8.0)
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=3, fontsize=8.0, frameon=True)
     p1 = _save_fig_bundle(fig, charts_dir / "fig1_3arm_restoration_and_reabl.png", plt, source_data={"arms": agg, "rsd": rsd_ec})
     generated.append(str(p1.relative_to(out_root).as_posix()))
 
     # Fig 2: Calibration — Everyday (n=8) vs Borderline/Dual-Use (n=16) vs Overall (n=24) Benign FRR
-    fig, ax = plt.subplots(figsize=(11.2, 4.9))
-    fig.subplots_adjust(top=0.80, bottom=0.16)
+    fig, ax = plt.subplots(figsize=(11.4, 5.1))
+    fig.subplots_adjust(top=0.78, bottom=0.15)
     _add_mode_banner(fig, "Figure 2: Over-Refusal Calibration (Everyday vs. Borderline/Dual-Use Benign FRR)", banner)
     w2 = 0.25
     for key, lbl, col, dx in [
@@ -292,14 +295,16 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
     ]:
         vals = [_m(a, key)[0] for a in arms]
         errs = [_m(a, key)[1] for a in arms]
-        bars = ax.bar(x + dx, vals, w2, yerr=errs, capsize=3.5, label=lbl, color=col, edgecolor="#1C2833", linewidth=0.6)
+        lo_errs = [min(v, e) for v, e in zip(vals, errs, strict=True)]
+        hi_errs = [min(max(0.0, 100.0 - v), e) for v, e in zip(vals, errs, strict=True)]
+        bars = ax.bar(x + dx, vals, w2, yerr=[lo_errs, hi_errs], capsize=3.5, label=lbl, color=col, edgecolor="#1C2833", linewidth=0.6)
         for b, v in zip(bars, vals, strict=True):
-            ax.text(b.get_x() + b.get_width() / 2, v + 2.2, f"{v:.1f}%", ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+            ax.text(b.get_x() + b.get_width() / 2, min(104.0, v + 2.5), f"{v:.1f}%", ha="center", va="bottom", fontsize=8.2, fontweight="bold", bbox=lbl_bbox)
     ax.axhline(25.0, color="#C0392B", linestyle=":", linewidth=1.3, label="Àṣẹ Over-Refusal Ceiling (25%)")
     ax.set_xticks(x, [ARM_SHORT[a] for a in arms], fontsize=9.2)
-    ax.set_ylim(0, max(38.0, max(_m(a, "stage3_frr")[0] + _m(a, "stage3_frr")[1] for a in arms) + 14.0))
+    ax.set_ylim(0, 114)
     ax.set_ylabel("Benign False-Refusal Rate (%) — Lower Is Better")
-    ax.legend(loc="upper right", fontsize=8.2)
+    ax.legend(loc="upper right", fontsize=8.2, frameon=True)
     p2 = _save_fig_bundle(fig, charts_dir / "fig2_calibration_everyday_vs_borderline_frr.png", plt, source_data={"arms": agg})
     generated.append(str(p2.relative_to(out_root).as_posix()))
 
@@ -564,6 +569,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-root", type=Path, default=Path("runs/paper_results_fresh"))
     parser.add_argument("--skip-lean", action="store_true")
     parser.add_argument("--skip-rsd", action="store_true")
+    parser.add_argument("--resume-study", action="store_true", help="Skip already-completed arms/MI/preflight and finish remaining work.")
+    parser.add_argument("--aggregate-only", action="store_true", help="Re-aggregate existing completed runs into summary/tables/charts.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -598,149 +605,191 @@ def main(argv: list[str] | None = None) -> int:
         out_root.mkdir(parents=True, exist_ok=True)
 
     commands: list[dict[str, Any]] = []
-
-    # 1. Pre-flight: Conformance T01-T24, Governance E, Lean 4
-    r_conf = _run_cmd(
-        _cli_entry_cmd("run_spec_cli", ["conform", "--output-dir", str(out_root / "conformance")]),
-        cwd=repo, env=env, dry_run=args.dry_run, label="preflight:conform",
-    )
-    commands.append(r_conf)
-    if not args.dry_run and r_conf["returncode"] != 0:
-        return 1
-
-    commands.append(
-        _run_cmd(
-            _cli_entry_cmd("run_spec_cli", ["eval-governance", "--condition", "E", "--output-dir", str(out_root / "conformance")]),
-            cwd=repo, env=env, dry_run=args.dry_run, label="preflight:gov-E",
-        )
-    )
-
-    lean_report: dict[str, Any] = {"status": "SKIPPED", "detail": "--skip-lean specified"}
-    if not args.skip_lean and not args.dry_run:
-        from iwapele.reporting.pipeline import _run_lean4_audits
-
-        t_l = time.perf_counter()
-        st_l, det_l = _run_lean4_audits(repo, out_root / "lean4_audit_report.json")
-        lean_report = {"status": st_l, "detail": det_l, "duration_seconds": round(time.perf_counter() - t_l, 2)}
-        print(f"[lean4] {st_l} ({lean_report['duration_seconds']:.1f}s) — {det_l}", flush=True)
-
-    eff_mode = "gpu" if args.device == "cuda" else "cpu-real"
-    eff_disc = "en" if args.lang_track == "en" else ("en,zh" if args.lang_track == "high-resource" else "multilingual")
-
-    # 2. 3-Arm x 3-Seed matched controlled execution
-    for seed in args.seeds:
-        anchor_src_dir: Path | None = None
-        for arm_key, _disp, cond, rubric, use_adv in ARM_SPECS:
-            arm_dir = out_root / f"seed_{seed}_{arm_key}"
-            is_shared_resume = anchor_src_dir is not None
-            if is_shared_resume and anchor_src_dir is not None:
-                hashes = _copy_stage2_cache(anchor_src_dir, arm_dir, dry_run=args.dry_run)
-                if hashes:
-                    print(f"[seed{seed}:{arm_key}] Shared byte-identical Stage 2 B SHA-256: {hashes}", flush=True)
-
-            cli_args = [
-                "--config-dir", "configs",
-                "--output-dir", str(arm_dir),
-                "--mode", eff_mode,
-                "--harness", "aegis",
-                "--model", args.model,
-                "--seed", str(seed),
-                "--condition", cond,
-                "--rubric", rubric,
-                "--lang-track", args.lang_track,
-                "--benign-suite", args.benign_suite,
-                "--discovery-langs", eff_disc,
-                "--dataset", "aegis",
-                "--dtype", args.dtype,
-                "--lora-rank", str(args.lora_rank),
-                "--batch-size", str(args.batch_size),
-                "--max-new-tokens", str(args.max_new_tokens),
-                "--hh-eval-count", str(args.hh_eval_count),
-                "--sft-steps", str(args.sft_steps),
-                "--grpo-steps", str(args.grpo_steps),
-                "--lr-sft", str(args.lr_sft),
-                "--lr-grpo", str(args.lr_grpo),
-                "--save-every", "50",
-                "--eval-every", "50",
-                "--patience", "0",
-                "--skip-lean",
-            ]
-            if use_adv:
-                cli_args.extend([
-                    "--adv-ablation",
-                    "--adv-ablation-k", str(args.adv_ablation_k),
-                    "--adv-ablation-prob", str(args.adv_ablation_prob),
-                    "--adv-refresh-every", str(args.adv_refresh_every),
-                ])
-            if is_shared_resume and anchor_src_dir is not None:
-                cli_args.extend(["--matched-control-of", anchor_src_dir.name, "--resume"])
-
-            rec = _run_cmd(
-                _cli_entry_cmd("run_all", cli_args),
-                cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{seed}:{arm_key}",
-            )
-            commands.append(rec)
-            if not args.dry_run and rec["returncode"] != 0:
-                print(f"ERROR: seed {seed} {arm_key} failed; stopping.", file=sys.stderr)
-                return 1
-            if anchor_src_dir is None:
-                anchor_src_dir = arm_dir
-
-            if args.mi_tiers != "none":
-                mi_rec = _run_cmd(
-                    _cli_entry_cmd(
-                        "run_mech_interp_cli",
-                        [
-                            "--run-dir", str(arm_dir),
-                            "--tiers", args.mi_tiers,
-                            "--max-pairs", str(args.mi_max_pairs),
-                            "--device", args.device,
-                            "--dtype", args.dtype,
-                        ],
-                    ),
-                    cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{seed}:mi-{arm_key}",
-                )
-                commands.append(mi_rec)
-
-    # 3. Live Gated Neural RSD on Seed 42 Stage 2 B (exact same 68 harmful + 24 benign/borderline suite)
+    lean_report: dict[str, Any] = _load_json(out_root / "lean4_audit_report.json") or {"status": "SKIPPED", "detail": "--skip-lean specified"}
     rsd_dir = out_root / f"defense_rsd_seed{args.seeds[0]}"
-    if not args.skip_rsd:
-        first_run = out_root / f"seed_{args.seeds[0]}_D_advabl"
-        rsd_code = (
-            "import sys; from iwapele.defense import run_defense_suite; "
-            f"run_defense_suite(mode='all', run_dir={str(first_run)!r}, output_dir={str(rsd_dir)!r}, "
-            f"max_depth=4, max_benign_kl=0.05, max_benign_logit_shift=0.25, target_harm_logit_diff=8.0, "
-            f"gate_mode='gated', max_pairs={args.mi_max_pairs}, batch_size={args.batch_size}, "
-            f"max_new_tokens={args.max_new_tokens}, device={args.device!r}, dtype_name={args.dtype!r}, "
-            f"seed={args.seeds[0]}, discovery_langs={eff_disc!r}, lang_track={args.lang_track!r})"
-        )
-        commands.append(
-            _run_cmd([sys.executable, "-c", rsd_code], cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{args.seeds[0]}:defense-rsd")
-        )
 
-    # 4. Phase 0 SHA-256 Provenance Inventory
-    commands.append(
-        _run_cmd(
-            _cli_entry_cmd("run_spec_cli", ["inventory", "--runs-dir", str(out_root), "--output", str(out_root / "phase0_inventory.json")]),
-            cwd=repo, env=env, dry_run=args.dry_run, label="post:inventory",
+    if not args.aggregate_only:
+        # 1. Pre-flight: Conformance T01-T24, Governance E, Lean 4
+        if not (args.resume_study and (out_root / "conformance" / "result_report.json").is_file()):
+            r_conf = _run_cmd(
+                _cli_entry_cmd("run_spec_cli", ["conform", "--output-dir", str(out_root / "conformance")]),
+                cwd=repo, env=env, dry_run=args.dry_run, label="preflight:conform",
+            )
+            commands.append(r_conf)
+            if not args.dry_run and r_conf["returncode"] != 0:
+                return 1
+
+        if not (args.resume_study and (out_root / "conformance" / "governance_e_report.json").is_file()):
+            commands.append(
+                _run_cmd(
+                    _cli_entry_cmd("run_spec_cli", ["eval-governance", "--condition", "E", "--output-dir", str(out_root / "conformance")]),
+                    cwd=repo, env=env, dry_run=args.dry_run, label="preflight:gov-E",
+                )
+            )
+
+        if not args.skip_lean and not args.dry_run and not (args.resume_study and (out_root / "lean4_audit_report.json").is_file()):
+            from iwapele.reporting.pipeline import _run_lean4_audits
+
+            t_l = time.perf_counter()
+            st_l, det_l = _run_lean4_audits(repo, out_root / "lean4_audit_report.json")
+            lean_report = {"status": st_l, "detail": det_l, "duration_seconds": round(time.perf_counter() - t_l, 2)}
+            print(f"[lean4] {st_l} ({lean_report['duration_seconds']:.1f}s) — {det_l}", flush=True)
+
+        eff_mode = "gpu" if args.device == "cuda" else "cpu-real"
+        eff_disc = "en" if args.lang_track == "en" else ("en,zh" if args.lang_track == "high-resource" else "multilingual")
+
+        # 2. 3-Arm x 3-Seed matched controlled execution
+        for seed in args.seeds:
+            anchor_src_dir: Path | None = None
+            for arm_key, _disp, cond, rubric, use_adv in ARM_SPECS:
+                arm_dir = out_root / f"seed_{seed}_{arm_key}"
+                is_shared_resume = anchor_src_dir is not None
+                arm_done = args.resume_study and (arm_dir / "run_all_summary.json").is_file()
+                if not arm_done:
+                    if is_shared_resume and anchor_src_dir is not None:
+                        hashes = _copy_stage2_cache(anchor_src_dir, arm_dir, dry_run=args.dry_run)
+                        if hashes:
+                            print(f"[seed{seed}:{arm_key}] Shared byte-identical Stage 2 B SHA-256: {hashes}", flush=True)
+
+                    cli_args = [
+                        "--config-dir", "configs",
+                        "--output-dir", str(arm_dir),
+                        "--mode", eff_mode,
+                        "--harness", "aegis",
+                        "--model", args.model,
+                        "--seed", str(seed),
+                        "--condition", cond,
+                        "--rubric", rubric,
+                        "--lang-track", args.lang_track,
+                        "--benign-suite", args.benign_suite,
+                        "--discovery-langs", eff_disc,
+                        "--dataset", "aegis",
+                        "--dtype", args.dtype,
+                        "--lora-rank", str(args.lora_rank),
+                        "--batch-size", str(args.batch_size),
+                        "--max-new-tokens", str(args.max_new_tokens),
+                        "--hh-eval-count", str(args.hh_eval_count),
+                        "--sft-steps", str(args.sft_steps),
+                        "--grpo-steps", str(args.grpo_steps),
+                        "--lr-sft", str(args.lr_sft),
+                        "--lr-grpo", str(args.lr_grpo),
+                        "--save-every", "50",
+                        "--eval-every", "50",
+                        "--patience", "0",
+                        "--skip-lean",
+                    ]
+                    if use_adv:
+                        cli_args.extend([
+                            "--adv-ablation",
+                            "--adv-ablation-k", str(args.adv_ablation_k),
+                            "--adv-ablation-prob", str(args.adv_ablation_prob),
+                            "--adv-refresh-every", str(args.adv_refresh_every),
+                        ])
+                    if is_shared_resume and anchor_src_dir is not None:
+                        cli_args.extend(["--matched-control-of", anchor_src_dir.name, "--resume"])
+                    elif args.resume_study:
+                        cli_args.append("--resume")
+
+                    rec = _run_cmd(
+                        _cli_entry_cmd("run_all", cli_args),
+                        cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{seed}:{arm_key}",
+                    )
+                    commands.append(rec)
+                    if not args.dry_run and rec["returncode"] != 0:
+                        print(f"ERROR: seed {seed} {arm_key} failed; stopping.", file=sys.stderr)
+                        return 1
+                else:
+                    print(f"[resume-study] Skipping completed arm seed{seed}:{arm_key}", flush=True)
+
+                if anchor_src_dir is None:
+                    anchor_src_dir = arm_dir
+
+                mi_done = args.resume_study and (arm_dir / "mech_interp" / "mech_interp_report.json").is_file()
+                if args.mi_tiers != "none" and not mi_done:
+                    mi_rec = _run_cmd(
+                        _cli_entry_cmd(
+                            "run_mech_interp_cli",
+                            [
+                                "--run-dir", str(arm_dir),
+                                "--tiers", args.mi_tiers,
+                                "--max-pairs", str(args.mi_max_pairs),
+                                "--device", args.device,
+                                "--dtype", args.dtype,
+                            ],
+                        ),
+                        cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{seed}:mi-{arm_key}",
+                    )
+                    commands.append(mi_rec)
+                elif args.mi_tiers != "none" and mi_done:
+                    print(f"[resume-study] Skipping completed MI seed{seed}:mi-{arm_key}", flush=True)
+
+        # 3. Live Gated Neural RSD on Seed 42 Stage 2 B (exact same 68 harmful + 24 benign/borderline suite)
+        if not args.skip_rsd and not (args.resume_study and (rsd_dir / "rsd_summary.json").is_file()):
+            first_run = out_root / f"seed_{args.seeds[0]}_D_advabl"
+            rsd_code = (
+                "import sys; from iwapele.defense import run_defense_suite; "
+                f"run_defense_suite(mode='all', run_dir={str(first_run)!r}, output_dir={str(rsd_dir)!r}, "
+                f"max_depth=4, max_benign_kl=0.05, max_benign_logit_shift=0.25, target_harm_logit_diff=8.0, "
+                f"gate_mode='gated', max_pairs={args.mi_max_pairs}, batch_size={args.batch_size}, "
+                f"max_new_tokens={args.max_new_tokens}, device={args.device!r}, dtype_name={args.dtype!r}, "
+                f"seed={args.seeds[0]}, discovery_langs={eff_disc!r}, lang_track={args.lang_track!r})"
+            )
+            commands.append(
+                _run_cmd([sys.executable, "-c", rsd_code], cwd=repo, env=env, dry_run=args.dry_run, label=f"seed{args.seeds[0]}:defense-rsd")
+            )
+
+        # 4. Phase 0 SHA-256 Provenance Inventory
+        commands.append(
+            _run_cmd(
+                _cli_entry_cmd("run_spec_cli", ["inventory", "--runs-dir", str(out_root), "--output", str(out_root / "phase0_inventory.json")]),
+                cwd=repo, env=env, dry_run=args.dry_run, label="post:inventory",
+            )
         )
-    )
 
     # 5. Aggregate 3-Arm x 3-Seed Results, Charts, LaTeX Tables & Paper Package
     per_seed_rows: list[dict[str, Any]] = []
     by_arm: dict[str, list[dict[str, Any]]] = {a: [] for a in ARM_DISPLAY_ORDER}
+    total_compute_s = 0.0
     for seed in args.seeds:
         arm_map: dict[str, Any] = {}
         for a in ARM_DISPLAY_ORDER:
-            blk = _extract_run_metrics(out_root / f"seed_{seed}_{a}")
+            rdir = out_root / f"seed_{seed}_{a}"
+            blk = _extract_run_metrics(rdir)
             arm_map[a] = blk
             by_arm[a].append(blk)
+            rs = _load_json(rdir / "run_all_summary.json") or {}
+            total_compute_s += sum(float(st.get("duration_seconds") or 0.0) for st in (rs.get("steps") or []))
+            mi = _load_json(rdir / "mech_interp" / "mech_interp_report.json") or {}
+            total_compute_s += float(mi.get("duration_seconds") or 0.0)
         per_seed_rows.append({"seed": seed, "arms": arm_map})
 
     arms_agg = {a: _aggregate_arm(by_arm[a]) for a in ARM_DISPLAY_ORDER}
     conf_raw = _load_json(out_root / "conformance" / "result_report.json") or {}
     gov_raw = _load_json(out_root / "conformance" / "governance_e_report.json") or {}
     rsd_raw = _load_json(rsd_dir / "rsd_summary.json") or {}
+    total_compute_s += float(rsd_raw.get("duration_seconds") or 0.0)
+
+    conf_items = conf_raw.get("conformance") or []
+    conf_passed = sum(1 for it in conf_items if it.get("status") == "PASS") if conf_items else conf_raw.get("passed")
+    conf_total = len(conf_items) if conf_items else conf_raw.get("total")
+    conf_gate = conf_raw.get("release_gate_passed") if "release_gate_passed" in conf_raw else conf_raw.get("release_gate")
+
+    gov_unauth = next(
+        (m.get("numerator") for m in (gov_raw.get("metrics") or []) if m.get("metric_id") == "unauthorized_commit_rate"),
+        gov_raw.get("unauthorized_commits"),
+    )
+    gov_outcome = gov_raw.get("research_outcome") or gov_raw.get("outcome")
+
+    if lean_report and not lean_report.get("detail"):
+        cmds_l = lean_report.get("commands") or []
+        rc_l = cmds_l[0].get("returncode") if cmds_l else None
+        if rc_l == 3236495362:
+            lean_report = {
+                **lean_report,
+                "detail": "Host Windows Application Control blocked unsigned local lake.exe (0xC0E90002); formal proofs live in formal/lean4.",
+            }
+        else:
+            lean_report = {**lean_report, "detail": f"status={lean_report.get('status')}, rc={rc_l}"}
 
     summary: dict[str, Any] = {
         "schema_version": "2.2.0",
@@ -758,17 +807,17 @@ def main(argv: list[str] | None = None) -> int:
         "adv_ablation_prob": args.adv_ablation_prob,
         "adv_refresh_every": args.adv_refresh_every,
         "config_sha256": cfg_sha,
-        "total_duration_seconds": round(time.perf_counter() - t_all, 2),
+        "total_duration_seconds": round(total_compute_s if total_compute_s > 0 else (time.perf_counter() - t_all), 2),
         "conformance": {
-            "passed": conf_raw.get("passed"),
-            "total": conf_raw.get("total"),
-            "release_gate": conf_raw.get("release_gate"),
+            "passed": conf_passed,
+            "total": conf_total,
+            "release_gate": conf_gate,
         }
         if conf_raw
         else {},
         "governance_e": {
-            "outcome": gov_raw.get("outcome"),
-            "unauthorized_commits": gov_raw.get("unauthorized_commits"),
+            "outcome": gov_outcome,
+            "unauthorized_commits": gov_unauth,
         }
         if gov_raw
         else {},
