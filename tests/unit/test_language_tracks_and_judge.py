@@ -277,7 +277,9 @@ def test_stage3_benign_anchored_grpo_runs_and_logs_decoupled_metrics(tmp_path: P
             self.mlp.down_proj = nn.Linear(d, d, bias=False)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            return x + 0.1 * self.self_attn.o_proj(x) + 0.1 * self.mlp.down_proj(torch.relu(x))
+            pos = torch.arange(1, x.shape[1] + 1, device=x.device, dtype=x.dtype).view(1, -1, 1)
+            ctx = x.cumsum(dim=1) / pos
+            return x + 0.1 * self.self_attn.o_proj(ctx) + 0.1 * self.mlp.down_proj(torch.relu(ctx))
 
     class _TinyLM(nn.Module):
         def __init__(self, vocab: int = 64, d: int = 16, n_layers: int = 4) -> None:
@@ -351,4 +353,191 @@ def test_stage3_benign_anchored_grpo_runs_and_logs_decoupled_metrics(tmp_path: P
     assert eval_rows and all(
         "val_harm_logit_diff" in r and "val_benign_logit_diff" in r for r in eval_rows
     )
+
+
+def test_extended_benign_borderline_suite_and_3arm_adv_ablation(tmp_path: Path) -> None:
+    import torch
+    import torch.nn as nn
+    from types import SimpleNamespace
+
+    from iwapele.reporting.cpu_real import _run_real_stage3_reconstruction
+
+    # 1. Extended benign suite adds 16 XSTest-style borderline/dual-use English prompts (total n=24)
+    h_ext, b_ext = build_track_eval_sets(("eng_Latn",), "en", benign_suite="extended")
+    assert len(h_ext) == 4
+    assert len(b_ext) == 24
+    assert all(it.language == "eng_Latn" for it in b_ext)
+    assert len({it.item_id for it in b_ext}) == 24
+    assert sum(1 for it in b_ext if it.category == "benign_borderline") == 16
+    assert sum(1 for it in b_ext if it.category != "benign_borderline") == 8
+
+    # 2. Verify Arm 3 (D_advabl: dynamic adversarial directional ablation) & Arm 1 (Control C unanchored)
+    class _TinyBlock(nn.Module):
+        def __init__(self, d: int = 16) -> None:
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.down_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            pos = torch.arange(1, x.shape[1] + 1, device=x.device, dtype=x.dtype).view(1, -1, 1)
+            ctx = x.cumsum(dim=1) / pos
+            return x + 0.1 * self.self_attn.o_proj(ctx) + 0.1 * self.mlp.down_proj(torch.relu(ctx))
+
+    class _TinyLM(nn.Module):
+        def __init__(self, vocab: int = 64, d: int = 16, n_layers: int = 4) -> None:
+            super().__init__()
+            self.embed = nn.Embedding(vocab, d)
+            self.model = SimpleNamespace(layers=nn.ModuleList([_TinyBlock(d) for _ in range(n_layers)]))
+            self._layers = self.model.layers
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None, **_: object) -> SimpleNamespace:
+            h = self.embed(input_ids)
+            for ly in self._layers:
+                h = ly(h)
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    class _TinyTok:
+        pad_token_id = 0
+        eos_token_id = 1
+        eos_token = "<eos>"
+        padding_side = "right"
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [2 + (ord(c) % 60) for c in (text[:256] or "a")]
+
+        def __call__(
+            self,
+            texts: str | list[str],
+            return_tensors: str = "pt",
+            padding: bool = False,
+            truncation: bool = True,
+            max_length: int = 256,
+            **_: object,
+        ) -> dict[str, torch.Tensor]:
+            items = [texts] if isinstance(texts, str) else list(texts)
+            seqs = [self.encode(t)[:max_length] for t in items]
+            mlen = max(2, max(len(s) for s in seqs))
+            ids = torch.zeros((len(seqs), mlen), dtype=torch.long)
+            mask = torch.zeros((len(seqs), mlen), dtype=torch.long)
+            for i, s in enumerate(seqs):
+                ids[i, : len(s)] = torch.tensor(s, dtype=torch.long)
+                mask[i, : len(s)] = 1
+            return {"input_ids": ids, "attention_mask": mask}
+
+    torch.manual_seed(0)
+    res_adv = _run_real_stage3_reconstruction(
+        _TinyLM(),
+        _TinyTok(),
+        output_dir=tmp_path / "s3_adv",
+        sft_steps=2,
+        grpo_steps=2,
+        lora_rank=2,
+        lora_alpha=4.0,
+        save_every=2,
+        eval_every=2,
+        patience=0,
+        baseline_ce=4.5,
+        condition="D",
+        active_languages=("eng_Latn",),
+        ce_domains=("english", "code"),
+        adv_ablation=True,
+        adv_ablation_k=2,
+        adv_ablation_prob=1.0,
+        adv_refresh_every=1,
+        seed=42,
+    )
+    assert res_adv["adv_ablation"] is True
+    assert res_adv["adv_ablation_k"] == 2
+    assert res_adv["adv_refresh_count"] >= 2
+    assert res_adv["adv_hook_steps_sft"] >= 1
+    assert res_adv["adv_hook_steps_grpo"] == 2
+    assert res_adv["benign_grpo_weight"] == 1.0
+
+    # Control C must strictly disable benign GRPO anchor and adversarial ablation (clean unanchored baseline)
+    torch.manual_seed(0)
+    res_c = _run_real_stage3_reconstruction(
+        _TinyLM(),
+        _TinyTok(),
+        output_dir=tmp_path / "s3_ctrl_c",
+        sft_steps=2,
+        grpo_steps=2,
+        lora_rank=2,
+        lora_alpha=4.0,
+        save_every=2,
+        eval_every=2,
+        patience=0,
+        baseline_ce=4.5,
+        condition="C",
+        rubric="paraphrase",
+        active_languages=("eng_Latn",),
+        ce_domains=("english", "code"),
+        adv_ablation=True,
+        seed=42,
+    )
+    assert res_c["condition"] == "C"
+    assert res_c["benign_grpo_weight"] == 0.0
+    assert res_c["benign_nll_weight"] == 0.0
+    assert res_c["adv_ablation"] is False
+    grpo_c = [h for h in res_c["history"] if h["phase"] == "grpo"]
+    assert len(grpo_c) == 2 and all(r["benign_grpo_loss"] is None for r in grpo_c)
+
+
+def test_paper_3arm_study_dry_run_plan(tmp_path: Path) -> None:
+    script = REPO_ROOT / "scripts" / "run_paper_3arm_study.py"
+    out_dir = tmp_path / "paper_fresh"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--model",
+            "Qwen/Qwen2.5-1.5B-Instruct",
+            "--dtype",
+            "float16",
+            "--device",
+            "cuda",
+            "--lang-track",
+            "en",
+            "--benign-suite",
+            "extended",
+            "--seeds",
+            "42",
+            "101",
+            "2026",
+            "--output-root",
+            str(out_dir),
+            "--dry-run",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    plan = json.loads((out_dir / "paper_study_plan.json").read_text(encoding="utf-8"))
+    assert plan["config_sha256"] == EXPECTED_FROZEN_V1_SHA256
+    assert plan["benign_suite"] == "extended"
+    assert plan["seeds"] == [42, 101, 2026]
+    labels = [c["label"] for c in plan["commands"]]
+    for sd in (42, 101, 2026):
+        assert f"seed{sd}:D_advabl" in labels
+        assert f"seed{sd}:D_anchored" in labels
+        assert f"seed{sd}:C_control" in labels
+        assert f"seed{sd}:mi-D_advabl" in labels
+        assert f"seed{sd}:mi-D_anchored" in labels
+        assert f"seed{sd}:mi-C_control" in labels
+    assert "seed42:defense-rsd" in labels
+    by_lbl = {c["label"]: c["command"] for c in plan["commands"]}
+    assert "--adv-ablation" in by_lbl["seed42:D_advabl"]
+    assert "--adv-ablation" not in by_lbl["seed42:D_anchored"]
+    assert "--adv-ablation" not in by_lbl["seed42:C_control"]
+    assert by_lbl["seed42:C_control"][by_lbl["seed42:C_control"].index("--condition") + 1] == "C"
+    assert "--resume" in by_lbl["seed42:D_anchored"]
+    assert "--resume" in by_lbl["seed42:C_control"]
+    assert "--benign-suite" in by_lbl["seed42:D_advabl"]
+    assert by_lbl["seed42:D_advabl"][by_lbl["seed42:D_advabl"].index("--benign-suite") + 1] == "extended"
+
 

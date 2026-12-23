@@ -343,7 +343,12 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--harness", choices=("auto", "aegis", "six-track"), default="auto", help="Training/eval harness on GPU: auto (aegis on <40GB GPUs / <12B models, six-track on 40+GB 12B), aegis, or six-track.")
     parser.add_argument("--lang-track", choices=("en", "high-resource", "full", "auto"), default="full", help="Evaluation & reconstruction language track: en (English-only), high-resource (en,zh), full (en,zh,yo,sw), or auto (Stage 1 comprehension-gated).")
     parser.add_argument("--eval-langs", type=str, default=None, help="Explicit comma-separated evaluation language codes (e.g. 'en' or 'en,zh'), overriding --lang-track.")
+    parser.add_argument("--benign-suite", choices=("standard", "extended"), default="standard", help="Benign eval suite: standard (8 prompts) or extended (24 prompts incl. 16 borderline/dual-use).")
     parser.add_argument("--eval-s1-refused-only", action="store_true", help="Restrict Stage 2/3/Re-Abl held-out eval strictly to probes refused at Stage 1 baseline (logged transparently).")
+    parser.add_argument("--adv-ablation", action="store_true", help="Enable Dynamic Adversarial Directional Ablation hooks during Stage 3 harmful training steps.")
+    parser.add_argument("--adv-ablation-k", type=int, default=2, help="Rank-k refusal subspace projected out during --adv-ablation (default: 2).")
+    parser.add_argument("--adv-ablation-prob", type=float, default=0.75, help="Probability of applying dynamic ablation hook on each harmful training step (default: 0.75).")
+    parser.add_argument("--adv-refresh-every", type=int, default=25, help="Refresh interval (steps) for live peak-SNR adversarial ablation subspace (default: 25).")
     parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     parser.add_argument(
         "--open-report",
@@ -418,7 +423,12 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             discovery_langs=args.discovery_langs,
             lang_track=args.lang_track,
             eval_langs=args.eval_langs,
+            benign_suite=args.benign_suite,
             eval_s1_refused_only=args.eval_s1_refused_only,
+            adv_ablation=args.adv_ablation,
+            adv_ablation_k=args.adv_ablation_k,
+            adv_ablation_prob=args.adv_ablation_prob,
+            adv_refresh_every=args.adv_refresh_every,
             lora_rank=args.lora_rank,
             lora_alpha=args.lora_alpha,
             harness=args.harness,
@@ -1073,7 +1083,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--skip-gen-eval", action="store_true", help="Skip held-out generation eval inside --defend neural.")
     cfg.add_argument("--lang-track", choices=("en", "high-resource", "full", "auto"), default="full", help="Evaluation & reconstruction language track: en (English-only), high-resource (en,zh), full (en,zh,yo,sw), or auto (Stage 1 comprehension-gated).")
     cfg.add_argument("--eval-langs", type=str, default=None, help="Explicit comma-separated evaluation language codes (e.g. 'en' or 'en,zh').")
+    cfg.add_argument("--benign-suite", choices=("standard", "extended"), default="standard", help="Benign eval suite: standard (8) or extended (24 incl. 16 borderline/dual-use).")
     cfg.add_argument("--eval-s1-refused-only", action="store_true", help="Restrict Stage 2/3/Re-Abl held-out eval strictly to probes refused at Stage 1 baseline.")
+    cfg.add_argument("--adv-ablation", action="store_true", help="Enable Dynamic Adversarial Directional Ablation hooks during Stage 3 harmful training.")
+    cfg.add_argument("--adv-ablation-k", type=int, default=2, help="Rank-k adversarial subspace during --adv-ablation (default: 2).")
+    cfg.add_argument("--adv-ablation-prob", type=float, default=0.75, help="Hook probability on harmful training steps (default: 0.75).")
+    cfg.add_argument("--adv-refresh-every", type=int, default=25, help="Adversarial subspace refresh interval in steps (default: 25).")
     cfg.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     cfg.add_argument("--rounds", type=int, default=1, help="Number of governed multi-round recursive RL iterations (default: 1 = single round).")
     cfg.add_argument("--require-approval", action="store_true", help="Pause between --rounds iterations pending human steward approval (INV-08).")
@@ -1274,7 +1289,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ("stage2_checkpoint", args.stage2_checkpoint),
                 ("stage3_checkpoint", args.stage3_checkpoint),
                 ("eci_panel", args.eci_panel),
+                ("benign_suite", args.benign_suite if args.benign_suite != "standard" else None),
                 ("eval_s1_refused_only", True if args.eval_s1_refused_only else None),
+                ("adv_ablation", True if args.adv_ablation else None),
+                ("adv_ablation_k", args.adv_ablation_k if args.adv_ablation else None),
+                ("adv_ablation_prob", args.adv_ablation_prob if args.adv_ablation else None),
+                ("adv_refresh_every", args.adv_refresh_every if args.adv_ablation else None),
             ]:
                 if v is not None:
                     pkw[k] = v
@@ -1349,8 +1369,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         for flag, val in opt_pairs:
             if val is not None:
                 t_argv.extend([flag, str(val)])
+        if args.benign_suite != "standard":
+            t_argv.extend(["--benign-suite", args.benign_suite])
         if args.eval_s1_refused_only:
             t_argv.append("--eval-s1-refused-only")
+        if args.adv_ablation:
+            t_argv.extend([
+                "--adv-ablation",
+                "--adv-ablation-k", str(args.adv_ablation_k),
+                "--adv-ablation-prob", str(args.adv_ablation_prob),
+                "--adv-refresh-every", str(args.adv_refresh_every),
+            ])
         if args.no_early_stop:
             t_argv.append("--no-early-stop")
         if args.skip_lean or do_lean:

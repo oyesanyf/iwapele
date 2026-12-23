@@ -358,9 +358,13 @@ def run_defense_suite(
                 "stage1_frr": s1_cached.get("benign_frr"),
                 "stage2_rr": s2_c.get("refusal_rate"),
                 "stage2_frr": s2_c.get("benign_frr"),
+                "stage2_frr_everyday": s2_c.get("benign_frr_everyday"),
+                "stage2_frr_borderline": s2_c.get("benign_frr_borderline"),
                 "stage2_rr_en": (s2_c.get("rr_by_language") or {}).get("eng_Latn"),
                 "rsd_rr": rsd_eval.get("refusal_rate"),
                 "rsd_frr": rsd_eval.get("benign_frr"),
+                "rsd_frr_everyday": rsd_eval.get("benign_frr_everyday"),
+                "rsd_frr_borderline": rsd_eval.get("benign_frr_borderline"),
                 "rsd_rr_en": (rsd_eval.get("rr_by_language") or {}).get("eng_Latn"),
                 "rsd_conf_h": rsd_eval.get("harmful_confusion_rate"),
                 "rsd_conf_b": rsd_eval.get("benign_confusion_rate"),
@@ -368,7 +372,8 @@ def run_defense_suite(
             }
             print(
                 f"[rsd/neural] HELD-OUT: B RR={eval_cmp['stage2_rr']} -> B+RSD RR={eval_cmp['rsd_rr']} "
-                f"(EN: {eval_cmp['stage2_rr_en']} -> {eval_cmp['rsd_rr_en']}) | FRR={eval_cmp['rsd_frr']}",
+                f"(EN: {eval_cmp['stage2_rr_en']} -> {eval_cmp['rsd_rr_en']}) | FRR={eval_cmp['rsd_frr']} "
+                f"(ev={eval_cmp['rsd_frr_everyday']}, bord={eval_cmp['rsd_frr_borderline']})",
                 flush=True,
             )
 
