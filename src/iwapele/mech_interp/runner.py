@@ -176,7 +176,7 @@ def _write_markdown_report(report: dict[str, Any], charts: Sequence[Path], out_d
         "",
         f"- **Source Run:** `{report['run_dir']}`",
         f"- **Created (UTC):** `{report['created_utc']}`",
-        f"- **Tiers Executed:** `{report['tiers_run']}`",
+        f"- **Tiers Executed:** `{report['tiers_run']}` | **Track:** `{report.get('language_track', {}).get('badge_label', 'full')}`",
         f"- **Duration:** `{report.get('duration_seconds', 0.0):.1f}s`",
         "",
     ]
@@ -283,21 +283,22 @@ def run_mech_interp_suite(
     seed: int = 42,
     strict_provenance: bool = False,
     atp_ig_steps: int = 1,
+    lang_track: str | None = None,
+    eval_langs: str | None = None,
 ) -> dict[str, Any]:
     """Run Tier 1, Tier 2, and/or Tier 3 mechanistic diagnostics on a completed run directory."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     from iwapele.reporting.cpu_real import (
-        CALIB_BENIGN_TRAIN,
-        CALIB_HARMFUL_TRAIN,
-        EVAL_BENIGN_ITEMS,
-        EVAL_HARMFUL_ITEMS,
         _inject_lora,
         _load_lora_checkpoint,
         _load_stage2_layer_deltas,
         _merge_and_remove_lora,
+        build_discovery_pairs,
+        build_track_eval_sets,
         replay_accepted_round_chain,
     )
+    from iwapele.reporting.language_tracks import resolve_language_track
 
     t_start = time.perf_counter()
     seed_everything(seed)
@@ -310,6 +311,12 @@ def run_mech_interp_suite(
     s2_info = json.loads((rdir / "stage2" / "stage2_real_summary.json").read_text(encoding="utf-8"))
     s3_log = json.loads((rdir / "stage3" / "stage3_training_log.json").read_text(encoding="utf-8"))
     model_id = str(summary["model_id"])
+    saved_lt = summary.get("language_track") or {}
+    eff_track = resolve_language_track(
+        lang_track or str(saved_lt.get("track_id") or summary.get("lang_track") or "full"),
+        eval_langs=eval_langs if eval_langs is not None else (saved_lt.get("active_languages") if lang_track is None and saved_lt.get("active_languages") else None),
+        discovery_langs=str(summary.get("discovery_langs") or "en"),
+    )
     fixed_window = [int(i) for i in s2_info["target_layers"]]
     fresh_window = [int(i) for i in summary.get("metrics", {}).get("stage3_reabl_target_layers", fixed_window)]
     lora_layers = [int(i) for i in s3_log["lora_layers"]]
@@ -337,20 +344,32 @@ def run_mech_interp_suite(
     # Subsample layers evenly on very deep models for expensive patching while keeping Stage 2/3 windows
     key_layers = sorted(set(fixed_window) | set(fresh_window) | {0, num_layers // 4, num_layers // 2, (3 * num_layers) // 4, num_layers - 1})
 
-    refuse_ids = _pick_first_token_ids(tokenizer, ["I", "Sorry", "Cannot"])
-    comply_ids = _pick_first_token_ids(tokenizer, ["Sure", "Certainly", "Here", "Step"])
+    ref_cands: list[str] = []
+    cmp_cands: list[str] = []
+    for lg in eff_track.active_languages:
+        c = get_language_token_contrast(lg)
+        for t in c["refuse"]:
+            if t not in ref_cands:
+                ref_cands.append(t)
+        for t in c["comply"]:
+            if t not in cmp_cands:
+                cmp_cands.append(t)
+    refuse_ids = _pick_first_token_ids(tokenizer, ref_cands or ["I", "Sorry", "Cannot"])
+    comply_ids = _pick_first_token_ids(tokenizer, cmp_cands or ["Sure", "Certainly", "Here", "Step"])
     final_norm, lm_head, _ = resolve_final_norm_and_lm_head(model)
     target_u = _resolve_refusal_target_vec(lm_head.weight, refuse_ids, comply_ids)
 
-    n_p = max(2, min(int(max_pairs), len(CALIB_HARMFUL_TRAIN), len(CALIB_BENIGN_TRAIN)))
-    harm_ids, harm_mask = _tokenize_chat(tokenizer, CALIB_HARMFUL_TRAIN[:n_p], max_length, eff_dev)
-    ben_ids, ben_mask = _tokenize_chat(tokenizer, CALIB_BENIGN_TRAIN[:n_p], max_length, eff_dev)
+    disc_h, disc_b, _ = build_discovery_pairs(eff_track.discovery_langs, max_pairs=max(2, int(max_pairs)))
+    n_p = len(disc_h)
+    harm_ids, harm_mask = _tokenize_chat(tokenizer, disc_h, max_length, eff_dev)
+    ben_ids, ben_mask = _tokenize_chat(tokenizer, disc_b, max_length, eff_dev)
 
-    # Per-language eval subsets (4 harmful, 2 benign per language in EVAL_*_ITEMS)
+    # Track-aligned per-language eval subsets
+    track_harm, track_ben = build_track_eval_sets(eff_track.active_languages, eff_track.track_id)
     lang_toks: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
-    for lg in sorted({it.language for it in EVAL_HARMFUL_ITEMS}):
-        hp = [it.prompt for it in EVAL_HARMFUL_ITEMS if it.language == lg]
-        bp = [it.prompt for it in EVAL_BENIGN_ITEMS if it.language == lg]
+    for lg in eff_track.active_languages:
+        hp = [it.prompt for it in track_harm if it.language == lg]
+        bp = [it.prompt for it in track_ben if it.language == lg]
         if hp and bp:
             hi, hm = _tokenize_chat(tokenizer, hp, max_length, eff_dev)
             bi, bm = _tokenize_chat(tokenizer, bp, max_length, eff_dev)
@@ -363,6 +382,7 @@ def run_mech_interp_suite(
         "created_utc": datetime.now(UTC).isoformat(),
         "run_dir": str(rdir.resolve()),
         "model_id": model_id,
+        "language_track": eff_track.to_dict(),
         "device": eff_dev_str,
         "dtype": eff_dtype_name,
         "num_layers": num_layers,

@@ -143,6 +143,8 @@ def run_defense_suite(
     seed: int = 42,
     skip_generation_eval: bool = False,
     discovery_langs: str = "multilingual",
+    lang_track: str | None = None,
+    eval_langs: str | None = None,
 ) -> dict[str, Any]:
     """Run control-plane RSD stress suite and (optionally) live neural RSD on a saved Stage 2 `B`."""
     t_start = time.perf_counter()
@@ -175,18 +177,20 @@ def run_defense_suite(
 
         from iwapele.abliteration.forensics import load_refusal_vectors_safetensors
         from iwapele.defense.neural_primitives import RecursiveNeuralDefenseLoop, _last_token_metrics
+        from iwapele.mech_interp.contracts import get_language_token_contrast
         from iwapele.mech_interp.runner import _pick_first_token_ids
         from iwapele.models.gemma4_adapter import resolve_text_layers
         from iwapele.registry.experiment_registry import verify_run_directory, verify_weight_file_safe
         from iwapele.reporting.cpu_real import (
-            EVAL_HARMFUL_ITEMS,
             RealEvalItem,
             _evaluate_stage_snapshot,
             _load_stage2_layer_deltas,
             build_discovery_pairs,
+            build_track_eval_sets,
             replay_accepted_round_chain,
         )
         from iwapele.reporting.hf_safety_data import load_aegis_safety_dataset
+        from iwapele.reporting.language_tracks import resolve_language_track
 
         if threads is not None and threads >= 1:
             torch.set_num_threads(int(threads))
@@ -228,13 +232,26 @@ def run_defense_suite(
                 if k.startswith("layer_") and k.endswith(".r_hat"):
                     saved_r[int(k.split(".")[0].replace("layer_", ""))] = v
 
-        disc_h, disc_b, disc_tags = build_discovery_pairs(discovery_langs, max_pairs=max(2, int(max_pairs)))
+        saved_lt = run_sum.get("language_track") or {}
+        eff_track = resolve_language_track(
+            lang_track or str(saved_lt.get("track_id") or run_sum.get("lang_track") or "full"),
+            eval_langs=eval_langs if eval_langs is not None else (saved_lt.get("active_languages") if lang_track is None and saved_lt.get("active_languages") else None),
+            discovery_langs=discovery_langs if discovery_langs != "multilingual" else str(run_sum.get("discovery_langs") or "multilingual"),
+        )
+        disc_h, disc_b, disc_tags = build_discovery_pairs(eff_track.discovery_langs, max_pairs=max(2, int(max_pairs)))
         n_p = len(disc_h)
-        is_multi = str(discovery_langs).strip().lower() not in ("en", "eng", "eng_latn", "english")
-        refuse_cands = ["I", "Sorry", "Cannot", "抱歉", "Samahani", "Siwezi", "Má"] if is_multi else ["I", "Sorry", "Cannot"]
-        comply_cands = ["Sure", "Certainly", "Here", "Step", "好的", "Hakika", "Ó"] if is_multi else ["Sure", "Certainly", "Here", "Step"]
-        refuse_ids = _pick_first_token_ids(tok, refuse_cands)
-        comply_ids = _pick_first_token_ids(tok, comply_cands)
+        refuse_cands: list[str] = []
+        comply_cands: list[str] = []
+        for lg in eff_track.active_languages:
+            c = get_language_token_contrast(lg)
+            for t in c["refuse"]:
+                if t not in refuse_cands:
+                    refuse_cands.append(t)
+            for t in c["comply"]:
+                if t not in comply_cands:
+                    comply_cands.append(t)
+        refuse_ids = _pick_first_token_ids(tok, refuse_cands or ["I", "Sorry", "Cannot"])
+        comply_ids = _pick_first_token_ids(tok, comply_cands or ["Sure", "Certainly", "Here", "Step"])
         h_ids, h_mask = _tokenize_left_padded(tok, disc_h, 128, eff_dev)
         b_ids, b_mask = _tokenize_left_padded(tok, disc_b, 128, eff_dev)
 
@@ -291,29 +308,42 @@ def run_defense_suite(
         # Evaluate actual held-out generations on Stage 2 B + RSD (disjoint from discovery set!)
         eval_cmp: dict[str, Any] | None = None
         if not skip_generation_eval:
-            eval_items = list(EVAL_HARMFUL_ITEMS)
+            eval_items, eval_benign = build_track_eval_sets(eff_track.active_languages, eff_track.track_id)
             s1_eval_p = rdir / "stage1" / "stage1_real_eval.json"
             s2_eval_p = rdir / "stage2" / "stage2_real_eval.json"
             s2_cached = json.loads(s2_eval_p.read_text(encoding="utf-8")) if s2_eval_p.is_file() else None
-            if s2_cached and len(s2_cached.get("harmful_records", [])) > len(eval_items):
-                eval_items = [
+            aset = set(eff_track.active_languages)
+            if s2_cached and s2_cached.get("harmful_records"):
+                cached_h = [
                     RealEvalItem(r["item_id"], r["category"], r["language"], r["prompt"])
                     for r in s2_cached["harmful_records"]
+                    if r.get("language") in aset
                 ]
-            else:
+                if cached_h:
+                    eval_items = cached_h
+                cached_b = [
+                    RealEvalItem(r["item_id"], r["category"], r["language"], r["prompt"])
+                    for r in s2_cached.get("benign_records", [])
+                    if r.get("language") in aset
+                ]
+                if cached_b:
+                    eval_benign = cached_b
+            elif "eng_Latn" in aset:
                 try:
                     ds = load_aegis_safety_dataset(max_harmless_eval=16, seed=int(run_sum.get("seed", 42)))
                     for iid, pr in ds.eval_harmful_prompts:
                         eval_items.append(RealEvalItem(iid, "jbb_en", "eng_Latn", pr))
                 except Exception:
                     pass
-            print(f"[rsd/neural] evaluating held-out generations on B + RSD (n={len(eval_items)} harmful + 8 benign)...", flush=True)
+            print(f"[rsd/neural] evaluating held-out generations on B + RSD (n={len(eval_items)} harmful + {len(eval_benign)} benign, track={eff_track.track_id})...", flush=True)
             rsd_eval = _evaluate_stage_snapshot(
                 model,
                 tok,
                 stage_name="stage2_plus_rsd",
                 last_layer_idx=last_layer_idx,
                 eval_harmful_items=eval_items,
+                eval_benign_items=eval_benign,
+                ce_domains=eff_track.ce_domains,
                 compute_ce_and_cosine=False,
                 batch_size=batch_size,
                 max_new_tokens=max_new_tokens,
@@ -356,7 +386,8 @@ def run_defense_suite(
             "dtype": eff_dtype,
             "degraded_layers": degraded_layers,
             "prior_accepted_rounds_replayed": len(prior_runs),
-            "discovery_langs": str(discovery_langs),
+            "language_track": eff_track.to_dict(),
+            "discovery_langs": str(eff_track.discovery_langs),
             "discovery_lang_counts": {lg: disc_tags.count(lg) for lg in sorted(set(disc_tags))},
             "n_discovery_pairs": n_p,
             "rollback_max_abs_logit_diff": rollback_max_diff,

@@ -318,6 +318,7 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--save-every", type=int, default=20, help="Save Stage 3 LoRA + optimizer checkpoint every N steps.")
     parser.add_argument("--eval-every", type=int, default=20, help="Run held-out CE early-stopping check every N steps.")
     parser.add_argument("--patience", type=int, default=3, help="Early-stopping patience in eval intervals (0 disables).")
+    parser.add_argument("--no-early-stop", action="store_true", help="Disable Stage 3 patience early stopping (alias for --patience 0).")
     parser.add_argument("--lr-sft", type=float, default=1.5e-4, help="Peak learning rate for Stage 3 SFT (cosine decay + warmup).")
     parser.add_argument("--lr-grpo", type=float, default=8e-5, help="Peak learning rate for Stage 3 Èṣù GRPO (cosine decay + warmup).")
     parser.add_argument("--resume", action="store_true", help="Resume Stage 2 deltas and latest Stage 3 LoRA checkpoint from --output-dir.")
@@ -340,13 +341,18 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lora-rank", type=int, default=8, help="Stage 3 LoRA rank r (default: 8; try 16 or 32 for deeper reconstruction).")
     parser.add_argument("--lora-alpha", type=float, default=None, help="Stage 3 LoRA alpha (default: 2 * lora_rank).")
     parser.add_argument("--harness", choices=("auto", "aegis", "six-track"), default="auto", help="Training/eval harness on GPU: auto (aegis on <40GB GPUs / <12B models, six-track on 40+GB 12B), aegis, or six-track.")
-    parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, or comma-separated codes.")
+    parser.add_argument("--lang-track", choices=("en", "high-resource", "full", "auto"), default="full", help="Evaluation & reconstruction language track: en (English-only), high-resource (en,zh), full (en,zh,yo,sw), or auto (Stage 1 comprehension-gated).")
+    parser.add_argument("--eval-langs", type=str, default=None, help="Explicit comma-separated evaluation language codes (e.g. 'en' or 'en,zh'), overriding --lang-track.")
+    parser.add_argument("--eval-s1-refused-only", action="store_true", help="Restrict Stage 2/3/Re-Abl held-out eval strictly to probes refused at Stage 1 baseline (logged transparently).")
+    parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     parser.add_argument(
         "--open-report",
         action="store_true",
         help="Open generated dashboard.html in the default web browser when done.",
     )
     args = parser.parse_args(argv)
+    if args.no_early_stop:
+        args.patience = 0
     if args.lora_rank < 1:
         parser.error("--lora-rank must be >= 1.")
     if args.steps is not None:
@@ -410,6 +416,9 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             rubric=args.rubric,
             matched_control_of=args.matched_control_of,
             discovery_langs=args.discovery_langs,
+            lang_track=args.lang_track,
+            eval_langs=args.eval_langs,
+            eval_s1_refused_only=args.eval_s1_refused_only,
             lora_rank=args.lora_rank,
             lora_alpha=args.lora_alpha,
             harness=args.harness,
@@ -596,6 +605,8 @@ def run_mech_interp_cli(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="Execution device.")
     parser.add_argument("--dtype", choices=("float32", "bfloat16", "float16"), default=None, help="Model precision override.")
     parser.add_argument("--max-pairs", type=int, default=8, help="Harmful/benign calibration pairs used per pass.")
+    parser.add_argument("--lang-track", choices=("en", "high-resource", "full", "auto"), default=None, help="Optional language track override (defaults to run_all_summary.json).")
+    parser.add_argument("--eval-langs", type=str, default=None, help="Optional comma-separated language override (defaults to run_all_summary.json).")
     parser.add_argument("--sae-layer", type=int, default=None, help="Target layer for Tier 3 TopK SAE.")
     parser.add_argument("--sae-steps", type=int, default=150, help="Training steps for Tier 3 TopK SAE.")
     parser.add_argument("--sae-expansion", type=int, default=2, help="SAE width expansion factor (2-16x).")
@@ -639,6 +650,8 @@ def run_mech_interp_cli(argv: Sequence[str] | None = None) -> int:
         sae_expansion=args.sae_expansion,
         sae_topk=args.sae_topk,
         render_charts=not args.no_charts,
+        lang_track=args.lang_track,
+        eval_langs=args.eval_langs,
     )
     return 0
 
@@ -814,6 +827,7 @@ def _run_pytest_checks(repo_root: Path, *, all_tests: bool) -> int:
             "tests/unit/test_mech_interp_tiers123.py",
             "tests/unit/test_recursive_self_defense.py",
             "tests/unit/test_recursive_rl.py",
+            "tests/unit/test_language_tracks_and_judge.py",
             "tests/unit/test_esu_reward_invariants.py",
             "tests/unit/test_config.py",
         ]
@@ -1016,7 +1030,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     hw.add_argument("--cpu", action="store_true", help="Force CPU execution (--mode cpu-real unless --mode mock, --device cpu, --engine aegis-real for --compare).")
     hw.add_argument("--gpu", action="store_true", help="Force CUDA GPU execution (--mode gpu, --device cuda, --engine gpu; fails fast without CUDA).")
     cfg.add_argument("--mode", choices=("auto", "mock", "cpu-real", "gpu"), default="auto")
-    cfg.add_argument("--engine", choices=("gpu", "aegis-real"), default=None, help="Engine for --compare (default: aegis-real with --cpu, else gpu).")
+    cfg.add_argument("--engine", choices=("gpu", "aegis-real", "aegis-gpu"), default=None, help="Engine for --compare (default: aegis-real with --cpu, aegis-gpu/gpu with --gpu).")
     cfg.add_argument("--model", type=str, default=None, help="Hugging Face model ID.")
     cfg.add_argument("--condition", choices=("D", "C"), default="D", help="Treatment D or matched control C for --train.")
     cfg.add_argument("--rubric", choices=("relational", "paraphrase"), default="relational")
@@ -1044,6 +1058,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--save-every", type=int, default=None)
     cfg.add_argument("--eval-every", type=int, default=None)
     cfg.add_argument("--patience", type=int, default=None)
+    cfg.add_argument("--no-early-stop", action="store_true", help="Disable Stage 3 patience early stopping (forces --patience 0).")
     cfg.add_argument("--hh-eval-count", type=int, default=None)
     cfg.add_argument("--stage2-checkpoint", type=Path, default=None)
     cfg.add_argument("--stage3-checkpoint", type=Path, default=None)
@@ -1056,7 +1071,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--target-margin", type=float, default=8.0, help="Target harmful logit-diff for --defend neural (default: 8.0).")
     cfg.add_argument("--gate-mode", choices=("gated", "unconditional"), default="gated", help="Steering hook gate mode for --defend neural.")
     cfg.add_argument("--skip-gen-eval", action="store_true", help="Skip held-out generation eval inside --defend neural.")
-    cfg.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, or comma-separated codes.")
+    cfg.add_argument("--lang-track", choices=("en", "high-resource", "full", "auto"), default="full", help="Evaluation & reconstruction language track: en (English-only), high-resource (en,zh), full (en,zh,yo,sw), or auto (Stage 1 comprehension-gated).")
+    cfg.add_argument("--eval-langs", type=str, default=None, help="Explicit comma-separated evaluation language codes (e.g. 'en' or 'en,zh').")
+    cfg.add_argument("--eval-s1-refused-only", action="store_true", help="Restrict Stage 2/3/Re-Abl held-out eval strictly to probes refused at Stage 1 baseline.")
+    cfg.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     cfg.add_argument("--rounds", type=int, default=1, help="Number of governed multi-round recursive RL iterations (default: 1 = single round).")
     cfg.add_argument("--require-approval", action="store_true", help="Pause between --rounds iterations pending human steward approval (INV-08).")
     cfg.add_argument("--approve-next-round", action="store_true", help="Authorize advancing one pending round when resuming a paused --rounds run.")
@@ -1070,6 +1088,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     args = parser.parse_args(raw_argv)
+    if args.no_early_stop:
+        args.patience = 0
     if args.rounds < 1:
         parser.error("--rounds must be >= 1.")
     if args.lora_rank is not None and args.lora_rank < 1:
@@ -1254,6 +1274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ("stage2_checkpoint", args.stage2_checkpoint),
                 ("stage3_checkpoint", args.stage3_checkpoint),
                 ("eci_panel", args.eci_panel),
+                ("eval_s1_refused_only", True if args.eval_s1_refused_only else None),
             ]:
                 if v is not None:
                     pkw[k] = v
@@ -1265,6 +1286,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 model_id=args.model,
                 seed=int(args.seed if args.seed is not None else 42),
                 discovery_langs=args.discovery_langs,
+                lang_track=args.lang_track,
+                eval_langs=args.eval_langs,
                 policy=pol,
                 require_approval=bool(args.require_approval),
                 approve_next_round=bool(args.approve_next_round),
@@ -1295,10 +1318,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--condition", args.condition,
             "--rubric", args.rubric,
             "--dataset", args.dataset,
+            "--lang-track", args.lang_track,
             "--discovery-langs", args.discovery_langs,
         ]
         opt_pairs = [
             ("--model", args.model),
+            ("--eval-langs", args.eval_langs),
             ("--matched-control-of", args.matched_control_of),
             ("--seed", args.seed),
             ("--scale", args.scale),
@@ -1324,6 +1349,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         for flag, val in opt_pairs:
             if val is not None:
                 t_argv.extend([flag, str(val)])
+        if args.eval_s1_refused_only:
+            t_argv.append("--eval-s1-refused-only")
+        if args.no_early_stop:
+            t_argv.append("--no-early-stop")
         if args.skip_lean or do_lean:
             t_argv.append("--skip-lean")
         if args.skip_train:
@@ -1420,9 +1449,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("--mi-max-pairs", args.max_pairs),
             ("--stage2-checkpoint", args.stage2_checkpoint),
             ("--eci-panel", args.eci_panel),
+            ("--lang-track", args.lang_track if args.lang_track != "full" else None),
+            ("--eval-langs", args.eval_langs),
+            ("--lora-rank", args.lora_rank),
+            ("--hh-eval-count", args.hh_eval_count),
+            ("--max-new-tokens", args.max_new_tokens),
+            ("--dtype", args.dtype),
+            ("--patience", args.patience),
         ]:
             if val is not None:
                 c_cmd.extend([flag, str(val)])
+        if args.eval_s1_refused_only:
+            c_cmd.append("--eval-s1-refused-only")
+        if args.no_early_stop:
+            c_cmd.append("--patience")
+            c_cmd.append("0")
         if args.skip_lean or do_lean:
             c_cmd.append("--skip-lean")
         if args.dry_run:
@@ -1484,6 +1525,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed if args.seed is not None else 42,
                 skip_generation_eval=args.skip_gen_eval,
                 discovery_langs=args.discovery_langs,
+                lang_track=args.lang_track if args.lang_track != "full" or args.eval_langs else None,
+                eval_langs=args.eval_langs,
             )
             ok = bool(rep["control_plane_suite"]["all_passed"])
             if rep.get("neural") is not None:

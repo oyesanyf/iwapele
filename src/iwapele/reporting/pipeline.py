@@ -295,6 +295,9 @@ def run_all_experiment(
     matched_control_of: str | None = None,
     prior_accepted_runs: list[str] | tuple[str, ...] | None = None,
     discovery_langs: str = "en",
+    lang_track: str = "full",
+    eval_langs: str | None = None,
+    eval_s1_refused_only: bool = False,
     lora_rank: int = 8,
     lora_alpha: float | None = None,
     harness: str = "auto",
@@ -352,13 +355,13 @@ def run_all_experiment(
         aegis_device = "cpu"
 
     if resolved_mode == "gpu" and use_aegis_real:
-        est_eval_n = 16 + (int(hh_eval_count) if dataset_name in ("hh-rlhf", "aegis") else 0)
-        mode_label = f"PROFILE A-GPU — REAL WEIGHTS ON CUDA ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}, n={est_eval_n} held-out probes, seed={eff_seed})"
+        track_tag = f", track={lang_track}" if lang_track != "full" or eval_langs else ""
+        mode_label = f"PROFILE A-GPU — REAL WEIGHTS ON CUDA ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}{track_tag}, seed={eff_seed})"
     elif resolved_mode == "gpu":
         mode_label = f"PROFILE A — LIVE GPU 6-TRACK ({eff_model_id})"
     elif resolved_mode == "cpu-real":
-        est_eval_n = 16 + (int(hh_eval_count) if dataset_name in ("hh-rlhf", "aegis") else 0)
-        mode_label = f"PROFILE C — REAL WEIGHTS ON CPU ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}, n={est_eval_n} held-out probes, seed={eff_seed})"
+        track_tag = f", track={lang_track}" if lang_track != "full" or eval_langs else ""
+        mode_label = f"PROFILE C — REAL WEIGHTS ON CPU ({eff_model_id}, {eff_dtype}, r={lora_rank}, {dataset_name}{track_tag}, seed={eff_seed})"
     else:
         mode_label = f"PROFILE B — OFFLINE MOCK / CPU VERIFICATION (scale={eff_scale:.2f}, seed={eff_seed})"
     print(f"=== Ìwà Pẹ̀lẹ́ Unified Experiment Runner ===\nMode: {mode_label}")
@@ -438,6 +441,9 @@ def run_all_experiment(
             matched_control_of=matched_control_of,
             prior_accepted_runs=prior_accepted_runs,
             discovery_langs=discovery_langs,
+            lang_track=lang_track,
+            eval_langs=eval_langs,
+            eval_s1_refused_only=eval_s1_refused_only,
             device=aegis_device,
             lora_rank=int(lora_rank),
             lora_alpha=lora_alpha,

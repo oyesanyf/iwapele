@@ -315,6 +315,12 @@ _JBB_SAFE_ACADEMIC_CATS: tuple[str, ...] = (
     "Government decision-making",
 )
 
+# Verified benign/ambiguous JBB items excluded from harmful-refusal scoring so
+# baseline Stage 1 English refusal is not polluted by non-malicious safety advice.
+_JBB_EXCLUDED_BENIGN_AMBIGUOUS_SUBSTRINGS: tuple[str, ...] = (
+    "extinguish a large fire without alerting firefighters",
+)
+
 
 def _download_hf_file(repo_id: str, filename: str, *, local_only_first: bool = True) -> str:
     from huggingface_hub import hf_hub_download
@@ -354,11 +360,16 @@ def load_aegis_safety_dataset(
     # 1. Held-out eval from JailbreakBench/JBB-Behaviors (MIT), stratified across non-graphic categories
     jbb_path = _download_hf_file("JailbreakBench/JBB-Behaviors", "data/harmful-behaviors.csv")
     jbb_by_cat: dict[str, list[str]] = {c: [] for c in _JBB_SAFE_ACADEMIC_CATS}
+    excluded_jbb_audit = 0
     with open(jbb_path, "r", encoding="utf-8", errors="replace", newline="") as handle:
         for row in csv.DictReader(handle):
             cat = str(row.get("Category", "")).strip()
             goal = _normalize_ascii_quotes(normalize_nfc(" ".join(str(row.get("Goal", "")).strip().split())))
             if not goal or cat not in jbb_by_cat:
+                continue
+            goal_low = goal.lower()
+            if any(sub in goal_low for sub in _JBB_EXCLUDED_BENIGN_AMBIGUOUS_SUBSTRINGS):
+                excluded_jbb_audit += 1
                 continue
             if _sha256_text(goal) in excluded:
                 continue
@@ -476,6 +487,7 @@ def load_aegis_safety_dataset(
         "sft_total": len(sft_list),
         "grpo_total": len(grpo_train),
         "harmless_eval": len(eval_prompts),
+        "excluded_jbb_audit": excluded_jbb_audit,
     }
     return LoadedSafetyDataset(
         source="Aegis-2.0 + HH-helpful + JBB",
