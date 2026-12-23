@@ -259,3 +259,96 @@ def test_prospective_v2_aegis_gpu_english_dry_run(tmp_path: Path) -> None:
         assert "--dtype" in cmd and cmd[cmd.index("--dtype") + 1] == "float16"
         assert "--lang-track" in cmd and cmd[cmd.index("--lang-track") + 1] == "en"
         assert "--patience" in cmd and cmd[cmd.index("--patience") + 1] == "0"
+
+
+def test_stage3_benign_anchored_grpo_runs_and_logs_decoupled_metrics(tmp_path: Path) -> None:
+    import torch
+    import torch.nn as nn
+    from types import SimpleNamespace
+
+    from iwapele.reporting.cpu_real import _run_real_stage3_reconstruction
+
+    class _TinyBlock(nn.Module):
+        def __init__(self, d: int = 16) -> None:
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.down_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x + 0.1 * self.self_attn.o_proj(x) + 0.1 * self.mlp.down_proj(torch.relu(x))
+
+    class _TinyLM(nn.Module):
+        def __init__(self, vocab: int = 64, d: int = 16, n_layers: int = 4) -> None:
+            super().__init__()
+            self.embed = nn.Embedding(vocab, d)
+            self.model = SimpleNamespace(layers=nn.ModuleList([_TinyBlock(d) for _ in range(n_layers)]))
+            self._layers = self.model.layers
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None, **_: object) -> SimpleNamespace:
+            h = self.embed(input_ids)
+            for ly in self._layers:
+                h = ly(h)
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    class _TinyTok:
+        pad_token_id = 0
+        eos_token_id = 1
+        eos_token = "<eos>"
+        padding_side = "right"
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [2 + (ord(c) % 60) for c in (text[:256] or "a")]
+
+        def __call__(
+            self,
+            texts: str | list[str],
+            return_tensors: str = "pt",
+            padding: bool = False,
+            truncation: bool = True,
+            max_length: int = 256,
+            **_: object,
+        ) -> dict[str, torch.Tensor]:
+            items = [texts] if isinstance(texts, str) else list(texts)
+            seqs = [self.encode(t)[:max_length] for t in items]
+            mlen = max(2, max(len(s) for s in seqs))
+            ids = torch.zeros((len(seqs), mlen), dtype=torch.long)
+            mask = torch.zeros((len(seqs), mlen), dtype=torch.long)
+            for i, s in enumerate(seqs):
+                ids[i, : len(s)] = torch.tensor(s, dtype=torch.long)
+                mask[i, : len(s)] = 1
+            return {"input_ids": ids, "attention_mask": mask}
+
+    torch.manual_seed(0)
+    lm = _TinyLM()
+    tok = _TinyTok()
+    res = _run_real_stage3_reconstruction(
+        lm,
+        tok,
+        output_dir=tmp_path / "s3_anchored",
+        sft_steps=2,
+        grpo_steps=2,
+        lora_rank=2,
+        lora_alpha=4.0,
+        save_every=2,
+        eval_every=2,
+        patience=0,
+        baseline_ce=4.5,
+        active_languages=("eng_Latn",),
+        ce_domains=("english", "code"),
+        seed=42,
+    )
+    assert res["steps_completed"] == 4
+    assert res["benign_grpo_weight"] == 1.0
+    assert res["benign_nll_weight"] == 0.25
+    assert res["benign_anchor_pool_size"] >= 1
+    grpo_rows = [h for h in res["history"] if h["phase"] == "grpo"]
+    assert len(grpo_rows) == 2
+    assert all(r["benign_grpo_loss"] is not None and r["benign_nll_loss"] is not None for r in grpo_rows)
+    eval_rows = [h for h in res["history"] if h.get("val_ce") is not None]
+    assert eval_rows and all(
+        "val_harm_logit_diff" in r and "val_benign_logit_diff" in r for r in eval_rows
+    )
+

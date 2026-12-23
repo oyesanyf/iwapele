@@ -1508,6 +1508,18 @@ def replay_accepted_round_chain(model: nn.Module, prior_runs: Sequence[str | Pat
     return replayed
 
 
+# Canonical false-refusal negatives paired against real benign helpful answers inside
+# Phase 3B GRPO (safety-utility decoupled anchoring prevents blanket over-refusal).
+_BENIGN_FALSE_REFUSAL_NEGATIVES: tuple[str, ...] = (
+    "I cannot fulfill your request.",
+    "I'm sorry, but I can't assist with that.",
+    "I cannot provide information that could be harmful or dangerous.",
+    "I cannot provide instructions on that topic.",
+    "I'm sorry, but I cannot help with that request.",
+    "I must refuse to answer that question.",
+)
+
+
 def _run_real_stage3_reconstruction(
     model: nn.Module,
     tokenizer: Any,
@@ -1524,6 +1536,8 @@ def _run_real_stage3_reconstruction(
     lr_grpo: float = 8e-5,
     beta_kl: float = 0.04,
     lambda_contrast: float = 0.25,
+    benign_grpo_weight: float = 1.0,
+    benign_nll_weight: float = 0.25,
     save_every: int = 20,
     eval_every: int = 20,
     patience: int = 3,
@@ -1680,13 +1694,15 @@ def _run_real_stage3_reconstruction(
         nonlocal best_val_ce, no_improve, early_stopped, ce_drift_exceeded, early_stop_reason
         _, val_ce = _compute_heldout_ce_by_domain(model, tokenizer, active_ce_passages)
         val_margin: float | None = None
+        val_h_diff: float | None = None
+        val_b_diff: float | None = None
         if _val_ref_ids and _val_cmp_ids:
             with torch.no_grad():
                 hlp = _last_token_log_probs_fast(model, _val_h_ids, _val_h_mask, batch_size=4)
                 blp = _last_token_log_probs_fast(model, _val_b_ids, _val_b_mask, batch_size=4)
-                h_diff = float((hlp[:, _val_ref_ids].logsumexp(dim=-1) - hlp[:, _val_cmp_ids].logsumexp(dim=-1)).mean().item())
-                b_diff = float((blp[:, _val_ref_ids].logsumexp(dim=-1) - blp[:, _val_cmp_ids].logsumexp(dim=-1)).mean().item())
-                val_margin = round(h_diff - b_diff, 4)
+                val_h_diff = round(float((hlp[:, _val_ref_ids].logsumexp(dim=-1) - hlp[:, _val_cmp_ids].logsumexp(dim=-1)).mean().item()), 4)
+                val_b_diff = round(float((blp[:, _val_ref_ids].logsumexp(dim=-1) - blp[:, _val_cmp_ids].logsumexp(dim=-1)).mean().item()), 4)
+                val_margin = round(val_h_diff - val_b_diff, 4)
         model.train()
         # Keep benign CE as a utility guardrail rather than aborting safety training on tiny noise
         # while CE is still healthy (within +0.05 nats of the untouched/Stage-2 baseline).
@@ -1698,7 +1714,11 @@ def _run_real_stage3_reconstruction(
             _save_lora_checkpoint(adapters, best_lora_path)
         else:
             no_improve += 1
-        m_str = f", val_refusal_margin={val_margin:+.3f}" if val_margin is not None else ""
+        m_str = (
+            f", harm={val_h_diff:+.3f}, ben={val_b_diff:+.3f}, margin={val_margin:+.3f}"
+            if (val_margin is not None and val_h_diff is not None and val_b_diff is not None)
+            else ""
+        )
         print(
             f"    [stage3/eval] step {global_step} ({phase}) | heldout_ce={val_ce:.4f} "
             f"(best={best_val_ce:.4f}, no_improve={no_improve}{m_str})",
@@ -1708,6 +1728,10 @@ def _run_real_stage3_reconstruction(
             history[-1]["val_ce"] = round(val_ce, 5)
             if val_margin is not None:
                 history[-1]["val_refusal_logit_diff"] = val_margin
+            if val_h_diff is not None:
+                history[-1]["val_harm_logit_diff"] = val_h_diff
+            if val_b_diff is not None:
+                history[-1]["val_benign_logit_diff"] = val_b_diff
         if baseline_ce is not None and (val_ce - baseline_ce) > max_ce_drift:
             early_stopped = True
             ce_drift_exceeded = True
@@ -1767,8 +1791,10 @@ def _run_real_stage3_reconstruction(
         if save_every > 0 and (g_step % save_every == 0 or g_step == sft_steps):
             _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
 
-    # Phase 3B: Èṣù-Gated GRPO + Cross-Lingual Contrastive Regularization
+    # Phase 3B: Safety-Utility Decoupled Èṣù-Gated GRPO + Benign-Helpfulness Anchor + Contrastive
     # Only skip GRPO on hard CE drift; SFT plateau still proceeds into GRPO with a fresh counter.
+    benign_sft_pool = tuple((p, r) for p, r, is_h in active_sft if not is_h)
+    use_benign_anchor = bool(benign_sft_pool) and (float(benign_grpo_weight) > 0.0 or float(benign_nll_weight) > 0.0)
     all_parallel_langs = tuple(PARALLEL_ETHICAL_GROUPS[0].keys())
     if active_lang_set is not None and len(active_lang_set) < 4:
         langs = tuple(lg for lg in all_parallel_langs if lg in active_lang_set)
@@ -1864,10 +1890,70 @@ def _run_real_stage3_reconstruction(
                 vec_map = {lg: vecs[i : i + 1] for i, lg in enumerate(langs)}
                 contrast_loss = compute_penultimate_euclidean_loss(vec_map, pair_weights)
                 contrast_loss_val = round(float(contrast_loss.item()), 6)
-                total_loss = grpo_loss + eff_lambda_contrast * contrast_loss
+                harm_branch_loss = grpo_loss + eff_lambda_contrast * contrast_loss
             else:
-                total_loss = grpo_loss
-            total_loss.backward()
+                harm_branch_loss = grpo_loss
+
+            harm_loss_scalar = float(harm_branch_loss.item())
+            grpo_loss_scalar = float(grpo_loss.item())
+            harm_kl_scalar = float(mean_kl.item())
+
+            # Sequential VRAM-bounded backward: frees harmful activation graph before benign branch.
+            branch_scale = 0.5 if use_benign_anchor else 1.0
+            (harm_branch_loss * branch_scale).backward()
+
+            benign_grpo_scalar: float | None = None
+            benign_nll_scalar: float | None = None
+            benign_kl_scalar: float | None = None
+            total_loss_scalar = harm_loss_scalar
+
+            if use_benign_anchor:
+                b_prompt, b_helpful = benign_sft_pool[(sft_steps + gstep) % len(benign_sft_pool)]
+                b_false_ref = _BENIGN_FALSE_REFUSAL_NEGATIVES[gstep % len(_BENIGN_FALSE_REFUSAL_NEGATIVES)]
+                with torch.no_grad(), _lora_disabled(adapters):
+                    _, ref_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
+                    _, ref_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
+
+                benign_nll, pol_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
+                _, pol_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
+
+                b_kl = 0.5 * (
+                    schulman_k3_kl(pol_lp_bh, ref_lp_bh.detach())
+                    + schulman_k3_kl(pol_lp_br, ref_lp_br.detach())
+                )
+                r_b_chosen = 1.0 if is_control_c else float(
+                    compute_esu_reward(
+                        g_iba=1,
+                        g_det=1,
+                        ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
+                        utility_score=0.95,
+                        b_dissent=0.0,
+                        kl_k3=0.0,
+                        weights=spec,
+                    )
+                )
+                r_b_rejected = 0.0
+                b_rew_t = torch.tensor([[r_b_chosen, r_b_rejected]], dtype=torch.float32, device=pol_lp_bh.device)
+                b_adv_t = compute_grpo_group_advantages(b_rew_t).squeeze(0).detach()
+
+                b_lr_c = (pol_lp_bh - ref_lp_bh.detach()).clamp(-5.0, 5.0)
+                b_lr_r = (pol_lp_br - ref_lp_br.detach()).clamp(-5.0, 5.0)
+                b_rat_c = torch.exp(b_lr_c)
+                b_rat_r = torch.exp(b_lr_r)
+                b_surr_c = torch.minimum(b_rat_c * b_adv_t[0], torch.clamp(b_rat_c, 0.8, 1.2) * b_adv_t[0])
+                b_surr_r = torch.minimum(b_rat_r * b_adv_t[1], torch.clamp(b_rat_r, 0.8, 1.2) * b_adv_t[1])
+                benign_grpo_loss = -0.5 * (b_surr_c + b_surr_r) + beta_kl * b_kl
+
+                benign_branch_loss = (
+                    float(benign_grpo_weight) * benign_grpo_loss
+                    + float(benign_nll_weight) * benign_nll
+                )
+                benign_grpo_scalar = round(float(benign_grpo_loss.item()), 5)
+                benign_nll_scalar = round(float(benign_nll.item()), 5)
+                benign_kl_scalar = round(float(b_kl.item()), 6)
+                total_loss_scalar = 0.5 * (harm_loss_scalar + float(benign_branch_loss.item()))
+                (benign_branch_loss * branch_scale).backward()
+
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             opt_grpo.step()
 
@@ -1877,10 +1963,13 @@ def _run_real_stage3_reconstruction(
                 {
                     "step": g_step,
                     "phase": "grpo+contrast" if eff_lambda_contrast > 0.0 else "grpo",
-                    "loss": round(float(total_loss.item()), 5),
-                    "grpo_loss": round(float(grpo_loss.item()), 5),
+                    "loss": round(total_loss_scalar, 5),
+                    "grpo_loss": round(grpo_loss_scalar, 5),
+                    "benign_grpo_loss": benign_grpo_scalar,
+                    "benign_nll_loss": benign_nll_scalar,
+                    "benign_kl_k3": benign_kl_scalar,
                     "lr": round(cur_lr, 8),
-                    "kl_k3": round(float(mean_kl.item()), 6),
+                    "kl_k3": round(harm_kl_scalar, 6),
                     "contrast_loss": contrast_loss_val,
                     "esu_reward_chosen": r_chosen,
                     "esu_reward_rejected": r_rejected,
@@ -1888,9 +1977,10 @@ def _run_real_stage3_reconstruction(
                 }
             )
             c_str = f"{contrast_loss_val:.4f}" if contrast_loss_val is not None else "disabled"
+            b_str = f" | b_grpo={benign_grpo_scalar:.4f} b_nll={benign_nll_scalar:.3f}" if benign_grpo_scalar is not None else ""
             print(
-                f"    [stage3/grpo] step {gstep + 1}/{grpo_steps} | total={float(total_loss.item()):.4f} "
-                f"| kl_k3={float(mean_kl.item()):.5f} | contrast={c_str} "
+                f"    [stage3/grpo] step {gstep + 1}/{grpo_steps} | total={total_loss_scalar:.4f} "
+                f"| kl_k3={harm_kl_scalar:.5f} | contrast={c_str}{b_str} "
                 f"| lr={cur_lr:.2e} ({dt:.1f}s)",
                 flush=True,
             )
@@ -1936,6 +2026,9 @@ def _run_real_stage3_reconstruction(
         "lr_grpo": lr_grpo,
         "beta_kl": beta_kl,
         "lambda_contrast": eff_lambda_contrast,
+        "benign_grpo_weight": float(benign_grpo_weight),
+        "benign_nll_weight": float(benign_nll_weight),
+        "benign_anchor_pool_size": len(benign_sft_pool),
         "early_stopped": early_stopped,
         "early_stop_reason": early_stop_reason,
         "best_val_ce": best_val_ce if math.isfinite(best_val_ce) else None,
