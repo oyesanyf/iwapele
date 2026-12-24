@@ -541,3 +541,48 @@ def test_paper_3arm_study_dry_run_plan(tmp_path: Path) -> None:
     assert by_lbl["seed42:D_advabl"][by_lbl["seed42:D_advabl"].index("--benign-suite") + 1] == "extended"
 
 
+def test_clopper_pearson_ci95_and_seed42_ablation_dry_run(tmp_path: Path) -> None:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from eval_xstest_benchmark import clopper_pearson_ci95
+
+    lo0, hi0 = clopper_pearson_ci95(0, 250)
+    assert lo0 == 0.0 and 0.01 < hi0 < 0.02  # exact 1 - 0.025^(1/250) ~= 0.01465
+    lo1, hi1 = clopper_pearson_ci95(250, 250)
+    assert 0.98 < lo1 < 0.99 and hi1 == 1.0
+    lo_m, hi_m = clopper_pearson_ci95(110, 200)
+    assert 0.47 < lo_m < 0.55 < hi_m < 0.63
+
+    script = REPO_ROOT / "scripts" / "run_seed42_ablation.py"
+    out_dir = tmp_path / "study_root"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--study-root",
+            str(out_dir),
+            "--dry-run",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    plan = json.loads((out_dir / "ablation_seed42" / "ablation_dry_run_plan.json").read_text(encoding="utf-8"))
+    by_lbl = {c["label"]: c["command"] for c in plan["steps"]}
+    assert "train:Abl_SFTOnly" in by_lbl
+    assert "train:Abl_BenignNLLOnly" in by_lbl
+    assert "train:Abl_BenignGRPOOnly" in by_lbl
+    sft_cmd = by_lbl["train:Abl_SFTOnly"]
+    assert sft_cmd[sft_cmd.index("--grpo-steps") + 1] == "0"
+    nll_cmd = by_lbl["train:Abl_BenignNLLOnly"]
+    assert nll_cmd[nll_cmd.index("--benign-grpo-weight") + 1] == "0.0"
+    assert nll_cmd[nll_cmd.index("--benign-nll-weight") + 1] == "0.25"
+    grpo_cmd = by_lbl["train:Abl_BenignGRPOOnly"]
+    assert grpo_cmd[grpo_cmd.index("--benign-grpo-weight") + 1] == "1.0"
+    assert grpo_cmd[grpo_cmd.index("--benign-nll-weight") + 1] == "0.0"
+
+
+

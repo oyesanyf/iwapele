@@ -2814,6 +2814,8 @@ def run_cpu_real_experiment(
     adv_ablation_k: int = 2,
     adv_ablation_prob: float = 0.75,
     adv_refresh_every: int = 25,
+    benign_grpo_weight: float = 1.0,
+    benign_nll_weight: float = 0.25,
     device: str = "cpu",
     lora_rank: int = 8,
     lora_alpha: float | None = None,
@@ -3124,6 +3126,8 @@ def run_cpu_real_experiment(
         adv_ablation_window=len(stage2_info["target_layers"]),
         adv_ablation_prob=adv_ablation_prob,
         adv_refresh_every=adv_refresh_every,
+        benign_grpo_weight=benign_grpo_weight,
+        benign_nll_weight=benign_nll_weight,
         seed=seed,
     )
     record_fn(
@@ -3247,6 +3251,8 @@ def run_cpu_real_experiment(
         "lang_track": track.track_id,
         "benign_suite": benign_suite,
         "adv_ablation": bool(adv_ablation and str(condition).upper() != "C"),
+        "benign_grpo_weight": float(stage3_train["benign_grpo_weight"]),
+        "benign_nll_weight": float(stage3_train["benign_nll_weight"]),
         "language_track": lang_track_report,
         "durability_verdict": durability,
         "eval_s1_refused_only": bool(eval_s1_refused_only),

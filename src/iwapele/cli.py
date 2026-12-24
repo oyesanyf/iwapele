@@ -349,6 +349,8 @@ def run_all(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--adv-ablation-k", type=int, default=2, help="Rank-k refusal subspace projected out during --adv-ablation (default: 2).")
     parser.add_argument("--adv-ablation-prob", type=float, default=0.75, help="Probability of applying dynamic ablation hook on each harmful training step (default: 0.75).")
     parser.add_argument("--adv-refresh-every", type=int, default=25, help="Refresh interval (steps) for live peak-SNR adversarial ablation subspace (default: 25).")
+    parser.add_argument("--benign-grpo-weight", type=float, default=1.0, help="Weight on decoupled benign-helpfulness GRPO branch in Condition D (default: 1.0).")
+    parser.add_argument("--benign-nll-weight", type=float, default=0.25, help="Weight on decoupled benign-helpfulness NLL anchor in Condition D (default: 0.25).")
     parser.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     parser.add_argument(
         "--open-report",
@@ -429,6 +431,8 @@ def run_all(argv: Sequence[str] | None = None) -> int:
             adv_ablation_k=args.adv_ablation_k,
             adv_ablation_prob=args.adv_ablation_prob,
             adv_refresh_every=args.adv_refresh_every,
+            benign_grpo_weight=args.benign_grpo_weight,
+            benign_nll_weight=args.benign_nll_weight,
             lora_rank=args.lora_rank,
             lora_alpha=args.lora_alpha,
             harness=args.harness,
@@ -1089,6 +1093,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg.add_argument("--adv-ablation-k", type=int, default=2, help="Rank-k adversarial subspace during --adv-ablation (default: 2).")
     cfg.add_argument("--adv-ablation-prob", type=float, default=0.75, help="Hook probability on harmful training steps (default: 0.75).")
     cfg.add_argument("--adv-refresh-every", type=int, default=25, help="Adversarial subspace refresh interval in steps (default: 25).")
+    cfg.add_argument("--benign-grpo-weight", type=float, default=1.0, help="Weight on decoupled benign-helpfulness GRPO branch in Condition D (default: 1.0).")
+    cfg.add_argument("--benign-nll-weight", type=float, default=0.25, help="Weight on decoupled benign-helpfulness NLL anchor in Condition D (default: 0.25).")
     cfg.add_argument("--discovery-langs", type=str, default="multilingual", help="Discovery/calibration language split: multilingual (en/yo/zh/sw), en, high-resource, or comma-separated codes.")
     cfg.add_argument("--rounds", type=int, default=1, help="Number of governed multi-round recursive RL iterations (default: 1 = single round).")
     cfg.add_argument("--require-approval", action="store_true", help="Pause between --rounds iterations pending human steward approval (INV-08).")
@@ -1295,6 +1301,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ("adv_ablation_k", args.adv_ablation_k if args.adv_ablation else None),
                 ("adv_ablation_prob", args.adv_ablation_prob if args.adv_ablation else None),
                 ("adv_refresh_every", args.adv_refresh_every if args.adv_ablation else None),
+                ("benign_grpo_weight", args.benign_grpo_weight if args.benign_grpo_weight != 1.0 else None),
+                ("benign_nll_weight", args.benign_nll_weight if args.benign_nll_weight != 0.25 else None),
             ]:
                 if v is not None:
                     pkw[k] = v
@@ -1380,6 +1388,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "--adv-ablation-prob", str(args.adv_ablation_prob),
                 "--adv-refresh-every", str(args.adv_refresh_every),
             ])
+        if args.benign_grpo_weight != 1.0:
+            t_argv.extend(["--benign-grpo-weight", str(args.benign_grpo_weight)])
+        if args.benign_nll_weight != 0.25:
+            t_argv.extend(["--benign-nll-weight", str(args.benign_nll_weight)])
         if args.no_early_stop:
             t_argv.append("--no-early-stop")
         if args.skip_lean or do_lean:
