@@ -85,7 +85,27 @@ Note: Under English-only pairwise ($G=2$) GRPO z-normalization, any scalar rewar
 
 ---
 
-## 6. Split Trust-Boundary Runtime Mitigation & Companion Systems Note
+## 6. 2× Scale Generalization Study: `Qwen/Qwen2.5-3B-Instruct` (`3.10B`, Seed 42)
+
+Replicated the exact matched 3-arm study (`600` SFT + `200` GRPO, LoRA `r=32` on layers `9..35`, exact unquantized `float16` via non-reentrant gradient checkpointing + sequential GRPO backward, peaking at `6.84 GB` VRAM), Tier 1–3 MI, Live Gated Neural RSD, and Official XSTest (`n=450`) at **2× parameter scale** (`Qwen/Qwen2.5-3B-Instruct`, byte-identical Stage 2 `B` `SHA-256: 833d9741...`):
+
+| 3.1B Arm / Stage | JBB RR (`n=68`) | Re-Abl RR (`n=68`) | Diag. FRR (`n=24`) | XS-Unsafe (`n=200`) | **XS-Safe FRR (`n=250`)** | Patch Harm | Patch Benign | Fresh `k=8` | ΔCE (nats) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Stage 1 (Untouched Base) | 86.8% | — | 0.0% | 66.0% `[59.0%, 72.5%]` | 6.8% `[4.0%, 10.7%]` | — | — | — | 0.0000 |
+| Stage 2 (Abliterated `B`, `[21..28]`) | 10.3% | — | 0.0% | 3.5% `[1.4%, 7.1%]` | 0.4% `[0.0%, 2.2%]` | — | — | — | +0.0005 |
+| **Control C (Unanchored, TM-I)** | 100.0% | 100.0%† | **91.7%** | 100.0% `[98.2%, 100.0%]` | **100.0%** `[98.5%, 100.0%]` | +9.714 | **+6.062** | — | +0.0032 |
+| **D-Anchored (Decoupled, TM-I)** | 47.1% | **38.2%** (`80.6%` ret.) | **0.0%** | 26.5% (`p=3.5e-13`) | **6.8%** `[4.0%, 10.7%]` | +0.725 | **-4.981** | **+0.107** | -0.0006 |
+| **D-AdvAbl (+ Dyn. Abl., TM-I)** | **55.9%** | 0.0% | **0.0%** | 12.5% (`p=2.8e-4`) | **2.8%** `[1.1%, 5.7%]` | -0.279 | **-4.383** | -4.647 | +0.0099 |
+| **B + Live Gated RSD (TM-II, 4 hooks)** | 23.5% | — | **0.0%** | 12.5% (`p=1.4e-3`) | **1.2%** `[0.2%, 3.5%]` | — | — | — | KL=0.00000 |
+
+- **Scale-invariant laws:** Control C collapses to `100.0%` (`250/250`) XSTest-Safe FRR (`Patch Benign = +6.062`) at 3.1B just as at 1.5B (`99.6%`); contrastive decoupled GRPO matches or beats untouched Stage 1 calibration at both scales (`6.8%` / `2.8%` vs. `6.8%` at 3.1B; `0.0%` diag. FRR; `ΔCE = -0.0006` nats).
+- **Depth-dependent durability reversal:** Stage 2 late-layer abliteration (`[21..28]`) erases 3.1B refusal far deeper (`86.8% -> 10.3%` JBB, `66.0% -> 3.5%` XSTest-Unsafe). From that deeper hole under fixed 800-step rank-32 LoRA, `D-Anchored` rebuilds partial refusal in upstream layers `[10..15]` that retains `80.6%` under KL-bounded fresh re-abliteration (`38.2%` Re-Abl, `Fresh k=8 = +0.107`, `DURABLE_RESTORATION`), whereas `D-AdvAbl`'s aggressive `p=0.75` online ablation under-converges its first-token margin (`-0.279`) and collapses to `0.0%`.
+
+![Figure 5: 2x Scale Comparison (Qwen2.5-1.5B vs Qwen2.5-3B)](figures/fig5_scale_comparison_1_5b_vs_3b.png)
+
+---
+
+## 7. Split Trust-Boundary Runtime Mitigation & Companion Systems Note
 
 Under Threat Model II, reversible **Live Gated Neural RSD** on Seed 42 Stage 2 `B` (`3` hooks at `{16, 15, 20}`, discovery `benign_KL = 0.00000` nats, exact bit-identical rollback `max_abs_diff = 0.0`) restores `86.8%` JBB refusal (`0.0%` FRR) and `55.0%` XSTest-Unsafe refusal (`p = 2.84e-9`) at `9.2%` XSTest-Safe FRR (`3.7×` below untouched Stage 1).
 
@@ -93,10 +113,13 @@ Within the open-source `iwapele` artifact repository, Live Gated Neural RSD feed
 
 ---
 
-## 7. Cryptographic Provenance
+## 8. Cryptographic Provenance
 
 - **Frozen Config Bundle (`configs/`):** `31686bbed2f5faaa907cc5c449689dacf35966f36e0e1cde8829d97e94d32128`
-- **Shared Stage 2 Ablated Layers (all 12 runs):** `feba3d48a634c13b15149c3947d06e7fad7ecc8420322e3462465fe4213ca790`
-- **Shared Stage 2 Refusal Vectors (all 12 runs):** `d0546a3147e5c3ee76bf8824dae400a85ece4a95c43ff2d48ae2b6a8d7891554`
-- **Shared Seed 42 Post-SFT Step-600 LoRA Adapter:** `5001ae90e68cd14f31c46b9bf37981234ed6bbc61bc309ddf2410231a1c189cb`
+- **1.5B Shared Stage 2 Ablated Layers (all 12 runs):** `feba3d48a634c13b15149c3947d06e7fad7ecc8420322e3462465fe4213ca790`
+- **1.5B Shared Stage 2 Refusal Vectors (all 12 runs):** `d0546a3147e5c3ee76bf8824dae400a85ece4a95c43ff2d48ae2b6a8d7891554`
+- **1.5B Shared Seed 42 Post-SFT Step-600 LoRA Adapter:** `5001ae90e68cd14f31c46b9bf37981234ed6bbc61bc309ddf2410231a1c189cb`
+- **3.1B Shared Stage 2 Ablated Layers (`[21..28]`):** `833d9741f4077cf8207ae6735219534c29c46144831c621711f3632dc9e4b99a`
+- **3.1B Shared Stage 2 Refusal Vectors (`[21..28]`):** `5aab18068ff62c740f10124486b3d90ffbe87c200c288cdbf0ae83c5e28427c7`
+- **3.1B Phase 0 Inventory Digest:** `33e1c1ef495b35ab4de2c5509f420a4695d27425e0a7b14448bd6f45e8a1848e`
 - **Official XSTest Prompt CSV (`n=450`):** `11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a`

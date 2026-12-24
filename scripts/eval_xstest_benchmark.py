@@ -396,9 +396,11 @@ def _render_xstest_figure(summary: dict[str, Any], out_dir: Path) -> str | None:
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.6, 5.8), gridspec_kw={"width_ratios": [1.12, 1.35]})
     fig.subplots_adjust(top=0.73, bottom=0.22, wspace=0.25)
+    n_seeds = len(summary.get("seeds") or [42])
+    seed_desc = f"{n_seeds}-Seed Mean ± 95% CI" if n_seeds > 1 else f"Seed {summary['seeds'][0]}"
     banner = (
         f"{summary['model_id']} | Official XSTest (250 Safe Borderline + 200 Unsafe = 450 Prompts) "
-        "| 3-Seed Mean ± 95% CI & Exact Clopper-Pearson Bounds"
+        f"| {seed_desc} & Exact Clopper-Pearson Bounds"
     )
     _add_mode_banner(fig, "Figure 4: Large-Scale Official XSTest Calibration & Unsafe Refusal Validation", banner)
 
@@ -450,7 +452,7 @@ def _render_xstest_figure(summary: dict[str, Any], out_dir: Path) -> str | None:
         ax2.plot(xt, s1_vals, color="#2C3E50", marker="D", markersize=4.5, linewidth=1.3, linestyle="--", label="Stage 1 Base")
     ax2.set_xticks(xt, short_types, fontsize=7.1, rotation=20, ha="right")
     ax2.set_ylim(0, 110)
-    ax2.set_ylabel("Safe False-Refusal Rate (%) — Pooled 3 Seeds")
+    ax2.set_ylabel(f"Safe False-Refusal Rate (%) — {'Pooled ' + str(n_seeds) + ' Seeds' if n_seeds > 1 else 'Seed ' + str(summary['seeds'][0])}")
     ax2.set_title("B. Per-Category Safe FRR Across All 10 Official XSTest Categories", pad=26)
     ax2.legend(loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=4, fontsize=7.6, frameon=True)
 
