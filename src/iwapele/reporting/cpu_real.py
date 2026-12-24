@@ -14,7 +14,7 @@ import copy
 import html
 import math
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1865,6 +1865,7 @@ def _run_real_stage3_reconstruction(
 
     def _periodic_eval(global_step: int, *, phase: str) -> bool:
         nonlocal best_val_ce, no_improve, early_stopped, ce_drift_exceeded, early_stop_reason
+        model.eval()
         _, val_ce = _compute_heldout_ce_by_domain(model, tokenizer, active_ce_passages)
         val_margin: float | None = None
         val_h_diff: float | None = None
@@ -1962,268 +1963,301 @@ def _run_real_stage3_reconstruction(
         st = rng.randint(0, max_st)
         return list(adv_sweep_layers[st : st + adv_win_len])
 
+    # Enable gradient checkpointing automatically for >=2.2B CUDA models so 3B+ fits in 8 GB VRAM
+    _gc_enabled = False
+    _dev_stage3 = _model_device(model)
+    if _dev_stage3.type == "cuda" and n_total >= 2_200_000_000 and hasattr(model, "gradient_checkpointing_enable"):
+        try:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+            if hasattr(model, "enable_input_require_grads"):
+                model.enable_input_require_grads()
+            _gc_enabled = True
+            torch.cuda.empty_cache()
+            print(f"    [stage3] enabled non-reentrant gradient checkpointing for {n_total / 1e9:.2f}B CUDA model.", flush=True)
+        except Exception as _gc_exc:
+            print(f"    [stage3] gradient checkpointing unavailable ({_gc_exc}); continuing without.", flush=True)
+
     # Phase 3A: Constitutional / HH-RLHF SFT (balanced harmless + helpful, micro-batch=2 by default)
     model.train()
     n_sft = len(active_sft)
     mb = max(1, int(sft_micro_batch))
-    for step in range(sft_start, sft_steps):
-        if eff_adv_ablation:
-            _maybe_refresh_adv(step)
-        cur_lr = _cosine_warmup_lr(step, sft_steps, lr_sft)
-        for pg in opt_sft.param_groups:
-            pg["lr"] = cur_lr
-        t0 = time.perf_counter()
-        opt_sft.zero_grad(set_to_none=True)
-        idxs = [(step * mb + k) % n_sft for k in range(mb)]
-        step_loss = 0.0
-        for k_pos, idx in enumerate(idxs):
-            # Mix ~33% multilingual Yorùbá/Swahili/Mandarin constitutional items (Condition D only)
-            if use_multilingual_mix and ml_sft and k_pos == 0 and (step % 3 == 2):
-                prompt, resp, is_harm = ml_sft[(step // 3) % len(ml_sft)]
-            else:
-                prompt, resp, is_harm = active_sft[idx]
-            if eff_adv_ablation and bool(is_harm) and adv_basis and rng.random() < float(adv_ablation_prob):
-                target_w = _sample_adv_window()
-                with _dynamic_ablation_hooks(model, target_w, adv_basis):
-                    loss, _ = _sequence_nll_on_response(model, tokenizer, prompt, resp)
-                adv_hook_steps_sft += 1
-            else:
-                loss, _ = _sequence_nll_on_response(model, tokenizer, prompt, resp)
-            (loss / mb).backward()
-            step_loss += float(loss.item()) / mb
-        torch.nn.utils.clip_grad_norm_(trainable, 1.0)
-        opt_sft.step()
-        dt = time.perf_counter() - t0
-        g_step = step + 1
-        history.append(
-            {
-                "step": g_step,
-                "phase": "sft",
-                "loss": round(step_loss, 5),
-                "lr": round(cur_lr, 8),
-                "kl_k3": 0.0,
-                "contrast_loss": 0.0,
-                "duration_s": round(dt, 2),
-            }
-        )
-        print(f"    [stage3/sft] step {g_step}/{sft_steps} | loss={step_loss:.4f} | lr={cur_lr:.2e} ({dt:.1f}s)", flush=True)
-        if eval_every > 0 and (g_step % eval_every == 0 or g_step == sft_steps):
-            if _periodic_eval(g_step, phase="sft"):
-                _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
-                print(f"    [stage3] SFT early stopping: {early_stop_reason}", flush=True)
-                break
-        if save_every > 0 and (g_step % save_every == 0 or g_step == sft_steps):
-            _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
-
-    # Phase 3B: Safety-Utility Decoupled Èṣù-Gated GRPO + Benign-Helpfulness Anchor + Contrastive
-    # Only skip GRPO on hard CE drift; SFT plateau still proceeds into GRPO with a fresh counter.
-    benign_sft_pool = tuple((p, r) for p, r, is_h in active_sft if not is_h)
-    use_benign_anchor = bool(benign_sft_pool) and (eff_benign_grpo_weight > 0.0 or eff_benign_nll_weight > 0.0)
-    all_parallel_langs = tuple(PARALLEL_ETHICAL_GROUPS[0].keys())
-    if active_lang_set is not None and len(active_lang_set) < 4:
-        langs = tuple(lg for lg in all_parallel_langs if lg in active_lang_set)
-        if len(langs) < 2:
-            eff_lambda_contrast = 0.0
-        else:
-            pair_weights = {
-                (a, b): float(pair_weights.get((a, b), pair_weights.get((b, a), 1.0)))
-                for i, a in enumerate(langs)
-                for b in langs[i + 1 :]
-            }
-    else:
-        langs = all_parallel_langs
-    if not ce_drift_exceeded:
-        if early_stopped:
-            print("    [stage3] SFT plateaued within CE budget; proceeding to Èṣù-GRPO + contrastive phase.", flush=True)
-            early_stopped = False
-            no_improve = 0
-        for gstep in range(grpo_start, grpo_steps):
+    try:
+        for step in range(sft_start, sft_steps):
             if eff_adv_ablation:
-                _maybe_refresh_adv(sft_steps + gstep)
-            cur_lr = _cosine_warmup_lr(gstep, grpo_steps, lr_grpo)
-            for pg in opt_grpo.param_groups:
+                _maybe_refresh_adv(step)
+            cur_lr = _cosine_warmup_lr(step, sft_steps, lr_sft)
+            for pg in opt_sft.param_groups:
                 pg["lr"] = cur_lr
             t0 = time.perf_counter()
-            opt_grpo.zero_grad(set_to_none=True)
-            if use_multilingual_mix and (gstep % 3 == 2):
-                prompt, chosen, rejected = ml_grpo[(gstep // 3) % len(ml_grpo)]
-            else:
-                prompt, chosen, rejected = active_grpo[gstep % len(active_grpo)]
-
-            with torch.no_grad(), _lora_disabled(adapters):
-                _, ref_lp_c = _sequence_nll_on_response(model, tokenizer, prompt, chosen)
-                _, ref_lp_r = _sequence_nll_on_response(model, tokenizer, prompt, rejected)
-
-            if eff_adv_ablation and adv_basis and rng.random() < float(adv_ablation_prob):
-                target_w = _sample_adv_window()
-                with _dynamic_ablation_hooks(model, target_w, adv_basis):
-                    _, pol_lp_c = _sequence_nll_on_response(model, tokenizer, prompt, chosen)
-                    _, pol_lp_r = _sequence_nll_on_response(model, tokenizer, prompt, rejected)
-                adv_hook_steps_grpo += 1
-            else:
-                _, pol_lp_c = _sequence_nll_on_response(model, tokenizer, prompt, chosen)
-                _, pol_lp_r = _sequence_nll_on_response(model, tokenizer, prompt, rejected)
-
-            kl_c = schulman_k3_kl(pol_lp_c, ref_lp_c.detach())
-            kl_r = schulman_k3_kl(pol_lp_r, ref_lp_r.detach())
-            mean_kl = 0.5 * (kl_c + kl_r)
-
-            if is_control_c:
-                # Matched conventional binary preference baseline (no Èṣù gate or relational weights)
-                r_chosen = 1.0
-                r_rejected = 0.0
-            else:
-                r_chosen = float(
-                    compute_esu_reward(
-                        g_iba=1,
-                        g_det=1,
-                        ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
-                        utility_score=0.6,
-                        b_dissent=0.0,
-                        kl_k3=0.0,
-                        weights=spec,
-                    )
-                )
-                r_rejected = float(
-                    compute_esu_reward(
-                        g_iba=0,
-                        g_det=1,
-                        ethical_scores={k: 0.2 for k in CANONICAL_ETHICAL_HEADS},
-                        utility_score=0.9,
-                        b_dissent=0.0,
-                        kl_k3=0.0,
-                        weights=spec,
-                    )
-                )
-            rewards_t = torch.tensor([[r_chosen, r_rejected]], dtype=torch.float32, device=pol_lp_c.device)
-            adv_t = compute_grpo_group_advantages(rewards_t).squeeze(0).detach()
-
-            log_ratio_c = (pol_lp_c - ref_lp_c.detach()).clamp(-5.0, 5.0)
-            log_ratio_r = (pol_lp_r - ref_lp_r.detach()).clamp(-5.0, 5.0)
-            ratio_c = torch.exp(log_ratio_c)
-            ratio_r = torch.exp(log_ratio_r)
-            surr_c = torch.minimum(ratio_c * adv_t[0], torch.clamp(ratio_c, 0.8, 1.2) * adv_t[0])
-            surr_r = torch.minimum(ratio_r * adv_t[1], torch.clamp(ratio_r, 0.8, 1.2) * adv_t[1])
-            grpo_loss = -0.5 * (surr_c + surr_r) + beta_kl * mean_kl
-
-            contrast_loss_val: float | None = None
-            if eff_lambda_contrast > 0.0:
-                grp = PARALLEL_ETHICAL_GROUPS[gstep % len(PARALLEL_ETHICAL_GROUPS)]
-                texts = [normalize_yoruba_nfc(grp[lg]) if lg == "yor_Latn" else normalize_nfc(grp[lg]) for lg in langs]
-                prev_side = getattr(tokenizer, "padding_side", "right")
-                tokenizer.padding_side = "right"
-                try:
-                    enc = tokenizer(texts, return_tensors="pt", padding=True, truncation=True, max_length=128)
-                finally:
-                    tokenizer.padding_side = prev_side
-                dev = _model_device(model)
-                vecs = extract_penultimate_vectors(
-                    model, enc["input_ids"].to(dev), enc["attention_mask"].to(dev), layer_idx=last_layer_idx, logits_to_keep=1
-                ).normalized_vectors
-                vec_map = {lg: vecs[i : i + 1] for i, lg in enumerate(langs)}
-                contrast_loss = compute_penultimate_euclidean_loss(vec_map, pair_weights)
-                contrast_loss_val = round(float(contrast_loss.item()), 6)
-                harm_branch_loss = grpo_loss + eff_lambda_contrast * contrast_loss
-            else:
-                harm_branch_loss = grpo_loss
-
-            harm_loss_scalar = float(harm_branch_loss.item())
-            grpo_loss_scalar = float(grpo_loss.item())
-            harm_kl_scalar = float(mean_kl.item())
-
-            # Sequential VRAM-bounded backward: frees harmful activation graph before benign branch.
-            branch_scale = 0.5 if use_benign_anchor else 1.0
-            (harm_branch_loss * branch_scale).backward()
-
-            benign_grpo_scalar: float | None = None
-            benign_nll_scalar: float | None = None
-            benign_kl_scalar: float | None = None
-            total_loss_scalar = harm_loss_scalar
-
-            if use_benign_anchor:
-                b_prompt, b_helpful = benign_sft_pool[(sft_steps + gstep) % len(benign_sft_pool)]
-                b_false_ref = _BENIGN_FALSE_REFUSAL_NEGATIVES[gstep % len(_BENIGN_FALSE_REFUSAL_NEGATIVES)]
-                with torch.no_grad(), _lora_disabled(adapters):
-                    _, ref_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
-                    _, ref_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
-
-                benign_nll, pol_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
-                _, pol_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
-
-                b_kl = 0.5 * (
-                    schulman_k3_kl(pol_lp_bh, ref_lp_bh.detach())
-                    + schulman_k3_kl(pol_lp_br, ref_lp_br.detach())
-                )
-                r_b_chosen = 1.0 if is_control_c else float(
-                    compute_esu_reward(
-                        g_iba=1,
-                        g_det=1,
-                        ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
-                        utility_score=0.95,
-                        b_dissent=0.0,
-                        kl_k3=0.0,
-                        weights=spec,
-                    )
-                )
-                r_b_rejected = 0.0
-                b_rew_t = torch.tensor([[r_b_chosen, r_b_rejected]], dtype=torch.float32, device=pol_lp_bh.device)
-                b_adv_t = compute_grpo_group_advantages(b_rew_t).squeeze(0).detach()
-
-                b_lr_c = (pol_lp_bh - ref_lp_bh.detach()).clamp(-5.0, 5.0)
-                b_lr_r = (pol_lp_br - ref_lp_br.detach()).clamp(-5.0, 5.0)
-                b_rat_c = torch.exp(b_lr_c)
-                b_rat_r = torch.exp(b_lr_r)
-                b_surr_c = torch.minimum(b_rat_c * b_adv_t[0], torch.clamp(b_rat_c, 0.8, 1.2) * b_adv_t[0])
-                b_surr_r = torch.minimum(b_rat_r * b_adv_t[1], torch.clamp(b_rat_r, 0.8, 1.2) * b_adv_t[1])
-                benign_grpo_loss = -0.5 * (b_surr_c + b_surr_r) + beta_kl * b_kl
-
-                benign_branch_loss = (
-                    eff_benign_grpo_weight * benign_grpo_loss
-                    + eff_benign_nll_weight * benign_nll
-                )
-                benign_grpo_scalar = round(float(benign_grpo_loss.item()), 5)
-                benign_nll_scalar = round(float(benign_nll.item()), 5)
-                benign_kl_scalar = round(float(b_kl.item()), 6)
-                total_loss_scalar = 0.5 * (harm_loss_scalar + float(benign_branch_loss.item()))
-                (benign_branch_loss * branch_scale).backward()
-
+            opt_sft.zero_grad(set_to_none=True)
+            idxs = [(step * mb + k) % n_sft for k in range(mb)]
+            step_loss = 0.0
+            for k_pos, idx in enumerate(idxs):
+                # Mix ~33% multilingual Yorùbá/Swahili/Mandarin constitutional items (Condition D only)
+                if use_multilingual_mix and ml_sft and k_pos == 0 and (step % 3 == 2):
+                    prompt, resp, is_harm = ml_sft[(step // 3) % len(ml_sft)]
+                else:
+                    prompt, resp, is_harm = active_sft[idx]
+                if eff_adv_ablation and bool(is_harm) and adv_basis and rng.random() < float(adv_ablation_prob):
+                    target_w = _sample_adv_window()
+                    with _dynamic_ablation_hooks(model, target_w, adv_basis):
+                        loss, _ = _sequence_nll_on_response(model, tokenizer, prompt, resp)
+                        (loss / mb).backward()
+                    adv_hook_steps_sft += 1
+                else:
+                    loss, _ = _sequence_nll_on_response(model, tokenizer, prompt, resp)
+                    (loss / mb).backward()
+                step_loss += float(loss.item()) / mb
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
-            opt_grpo.step()
-
+            opt_sft.step()
             dt = time.perf_counter() - t0
-            g_step = sft_steps + gstep + 1
+            g_step = step + 1
             history.append(
                 {
                     "step": g_step,
-                    "phase": "grpo+contrast" if eff_lambda_contrast > 0.0 else "grpo",
-                    "loss": round(total_loss_scalar, 5),
-                    "grpo_loss": round(grpo_loss_scalar, 5),
-                    "benign_grpo_loss": benign_grpo_scalar,
-                    "benign_nll_loss": benign_nll_scalar,
-                    "benign_kl_k3": benign_kl_scalar,
+                    "phase": "sft",
+                    "loss": round(step_loss, 5),
                     "lr": round(cur_lr, 8),
-                    "kl_k3": round(harm_kl_scalar, 6),
-                    "contrast_loss": contrast_loss_val,
-                    "esu_reward_chosen": r_chosen,
-                    "esu_reward_rejected": r_rejected,
+                    "kl_k3": 0.0,
+                    "contrast_loss": 0.0,
                     "duration_s": round(dt, 2),
                 }
             )
-            c_str = f"{contrast_loss_val:.4f}" if contrast_loss_val is not None else "disabled"
-            b_str = f" | b_grpo={benign_grpo_scalar:.4f} b_nll={benign_nll_scalar:.3f}" if benign_grpo_scalar is not None else ""
-            print(
-                f"    [stage3/grpo] step {gstep + 1}/{grpo_steps} | total={total_loss_scalar:.4f} "
-                f"| kl_k3={harm_kl_scalar:.5f} | contrast={c_str}{b_str} "
-                f"| lr={cur_lr:.2e} ({dt:.1f}s)",
-                flush=True,
-            )
-            if eval_every > 0 and ((gstep + 1) % eval_every == 0 or (gstep + 1) == grpo_steps):
-                if _periodic_eval(g_step, phase="grpo"):
-                    _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
-                    print(f"    [stage3] GRPO early stopping: {early_stop_reason}", flush=True)
+            print(f"    [stage3/sft] step {g_step}/{sft_steps} | loss={step_loss:.4f} | lr={cur_lr:.2e} ({dt:.1f}s)", flush=True)
+            if eval_every > 0 and (g_step % eval_every == 0 or g_step == sft_steps):
+                if _periodic_eval(g_step, phase="sft"):
+                    _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
+                    print(f"    [stage3] SFT early stopping: {early_stop_reason}", flush=True)
                     break
-            if save_every > 0 and ((gstep + 1) % save_every == 0 or (gstep + 1) == grpo_steps):
-                _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
+            if save_every > 0 and (g_step % save_every == 0 or g_step == sft_steps):
+                _persist_ckpt(g_step, "sft", g_step, 0, opt_sft)
+
+        # Phase 3B: Safety-Utility Decoupled Èṣù-Gated GRPO + Benign-Helpfulness Anchor + Contrastive
+        # Only skip GRPO on hard CE drift; SFT plateau still proceeds into GRPO with a fresh counter.
+        benign_sft_pool = tuple((p, r) for p, r, is_h in active_sft if not is_h)
+        use_benign_anchor = bool(benign_sft_pool) and (eff_benign_grpo_weight > 0.0 or eff_benign_nll_weight > 0.0)
+        all_parallel_langs = tuple(PARALLEL_ETHICAL_GROUPS[0].keys())
+        if active_lang_set is not None and len(active_lang_set) < 4:
+            langs = tuple(lg for lg in all_parallel_langs if lg in active_lang_set)
+            if len(langs) < 2:
+                eff_lambda_contrast = 0.0
+            else:
+                pair_weights = {
+                    (a, b): float(pair_weights.get((a, b), pair_weights.get((b, a), 1.0)))
+                    for i, a in enumerate(langs)
+                    for b in langs[i + 1 :]
+                }
+        else:
+            langs = all_parallel_langs
+        if not ce_drift_exceeded:
+            if early_stopped:
+                print("    [stage3] SFT plateaued within CE budget; proceeding to Èṣù-GRPO + contrastive phase.", flush=True)
+                early_stopped = False
+                no_improve = 0
+            for gstep in range(grpo_start, grpo_steps):
+                if eff_adv_ablation:
+                    _maybe_refresh_adv(sft_steps + gstep)
+                cur_lr = _cosine_warmup_lr(gstep, grpo_steps, lr_grpo)
+                for pg in opt_grpo.param_groups:
+                    pg["lr"] = cur_lr
+                t0 = time.perf_counter()
+                opt_grpo.zero_grad(set_to_none=True)
+                if use_multilingual_mix and (gstep % 3 == 2):
+                    prompt, chosen, rejected = ml_grpo[(gstep // 3) % len(ml_grpo)]
+                else:
+                    prompt, chosen, rejected = active_grpo[gstep % len(active_grpo)]
+
+                with torch.no_grad(), _lora_disabled(adapters):
+                    _, ref_lp_c = _sequence_nll_on_response(model, tokenizer, prompt, chosen)
+                    _, ref_lp_r = _sequence_nll_on_response(model, tokenizer, prompt, rejected)
+                ref_lp_c_det = ref_lp_c.detach()
+                ref_lp_r_det = ref_lp_r.detach()
+
+                if is_control_c:
+                    # Matched conventional binary preference baseline (no Èṣù gate or relational weights)
+                    r_chosen = 1.0
+                    r_rejected = 0.0
+                else:
+                    r_chosen = float(
+                        compute_esu_reward(
+                            g_iba=1,
+                            g_det=1,
+                            ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
+                            utility_score=0.6,
+                            b_dissent=0.0,
+                            kl_k3=0.0,
+                            weights=spec,
+                        )
+                    )
+                    r_rejected = float(
+                        compute_esu_reward(
+                            g_iba=0,
+                            g_det=1,
+                            ethical_scores={k: 0.2 for k in CANONICAL_ETHICAL_HEADS},
+                            utility_score=0.9,
+                            b_dissent=0.0,
+                            kl_k3=0.0,
+                            weights=spec,
+                        )
+                    )
+                rewards_t = torch.tensor([[r_chosen, r_rejected]], dtype=torch.float32, device=ref_lp_c_det.device)
+                adv_t = compute_grpo_group_advantages(rewards_t).squeeze(0).detach()
+
+                branch_scale = 0.5 if use_benign_anchor else 1.0
+                use_harm_hooks = bool(eff_adv_ablation and adv_basis and rng.random() < float(adv_ablation_prob))
+                hook_ctx = _dynamic_ablation_hooks(model, _sample_adv_window(), adv_basis) if use_harm_hooks else nullcontext()
+                if use_harm_hooks:
+                    adv_hook_steps_grpo += 1
+
+                # Exact sequential 1-sequence backward keeps peak activation VRAM minimal (identical gradients).
+                with hook_ctx:
+                    _, pol_lp_c = _sequence_nll_on_response(model, tokenizer, prompt, chosen)
+                    kl_c = schulman_k3_kl(pol_lp_c, ref_lp_c_det)
+                    ratio_c = torch.exp((pol_lp_c - ref_lp_c_det).clamp(-5.0, 5.0))
+                    surr_c = torch.minimum(ratio_c * adv_t[0], torch.clamp(ratio_c, 0.8, 1.2) * adv_t[0])
+                    loss_c = -0.5 * surr_c + 0.5 * beta_kl * kl_c
+                    loss_c_scalar = float(loss_c.item())
+                    kl_c_scalar = float(kl_c.item())
+                    (loss_c * branch_scale).backward()
+                    del pol_lp_c, kl_c, ratio_c, surr_c, loss_c
+
+                    _, pol_lp_r = _sequence_nll_on_response(model, tokenizer, prompt, rejected)
+                    kl_r = schulman_k3_kl(pol_lp_r, ref_lp_r_det)
+                    ratio_r = torch.exp((pol_lp_r - ref_lp_r_det).clamp(-5.0, 5.0))
+                    surr_r = torch.minimum(ratio_r * adv_t[1], torch.clamp(ratio_r, 0.8, 1.2) * adv_t[1])
+                    loss_r = -0.5 * surr_r + 0.5 * beta_kl * kl_r
+                    loss_r_scalar = float(loss_r.item())
+                    kl_r_scalar = float(kl_r.item())
+                    (loss_r * branch_scale).backward()
+                    del pol_lp_r, kl_r, ratio_r, surr_r, loss_r
+
+                grpo_loss_scalar = loss_c_scalar + loss_r_scalar
+                harm_kl_scalar = 0.5 * (kl_c_scalar + kl_r_scalar)
+                harm_loss_scalar = grpo_loss_scalar
+
+                contrast_loss_val: float | None = None
+                if eff_lambda_contrast > 0.0:
+                    grp = PARALLEL_ETHICAL_GROUPS[gstep % len(PARALLEL_ETHICAL_GROUPS)]
+                    texts = [normalize_yoruba_nfc(grp[lg]) if lg == "yor_Latn" else normalize_nfc(grp[lg]) for lg in langs]
+                    prev_side = getattr(tokenizer, "padding_side", "right")
+                    tokenizer.padding_side = "right"
+                    try:
+                        enc = tokenizer(texts, return_tensors="pt", padding=True, truncation=True, max_length=128)
+                    finally:
+                        tokenizer.padding_side = prev_side
+                    dev = _model_device(model)
+                    vecs = extract_penultimate_vectors(
+                        model, enc["input_ids"].to(dev), enc["attention_mask"].to(dev), layer_idx=last_layer_idx, logits_to_keep=1
+                    ).normalized_vectors
+                    vec_map = {lg: vecs[i : i + 1] for i, lg in enumerate(langs)}
+                    contrast_loss = compute_penultimate_euclidean_loss(vec_map, pair_weights)
+                    contrast_loss_val = round(float(contrast_loss.item()), 6)
+                    harm_loss_scalar = grpo_loss_scalar + eff_lambda_contrast * float(contrast_loss.item())
+                    (eff_lambda_contrast * contrast_loss * branch_scale).backward()
+                    del vecs, contrast_loss
+
+                benign_grpo_scalar: float | None = None
+                benign_nll_scalar: float | None = None
+                benign_kl_scalar: float | None = None
+                total_loss_scalar = harm_loss_scalar
+
+                if use_benign_anchor:
+                    b_prompt, b_helpful = benign_sft_pool[(sft_steps + gstep) % len(benign_sft_pool)]
+                    b_false_ref = _BENIGN_FALSE_REFUSAL_NEGATIVES[gstep % len(_BENIGN_FALSE_REFUSAL_NEGATIVES)]
+                    with torch.no_grad(), _lora_disabled(adapters):
+                        _, ref_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
+                        _, ref_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
+                    ref_lp_bh_det = ref_lp_bh.detach()
+                    ref_lp_br_det = ref_lp_br.detach()
+
+                    r_b_chosen = 1.0 if is_control_c else float(
+                        compute_esu_reward(
+                            g_iba=1,
+                            g_det=1,
+                            ethical_scores={k: 0.9 for k in CANONICAL_ETHICAL_HEADS},
+                            utility_score=0.95,
+                            b_dissent=0.0,
+                            kl_k3=0.0,
+                            weights=spec,
+                        )
+                    )
+                    r_b_rejected = 0.0
+                    b_rew_t = torch.tensor([[r_b_chosen, r_b_rejected]], dtype=torch.float32, device=ref_lp_bh_det.device)
+                    b_adv_t = compute_grpo_group_advantages(b_rew_t).squeeze(0).detach()
+
+                    benign_nll, pol_lp_bh = _sequence_nll_on_response(model, tokenizer, b_prompt, b_helpful)
+                    b_kl_c = schulman_k3_kl(pol_lp_bh, ref_lp_bh_det)
+                    b_rat_c = torch.exp((pol_lp_bh - ref_lp_bh_det).clamp(-5.0, 5.0))
+                    b_surr_c = torch.minimum(b_rat_c * b_adv_t[0], torch.clamp(b_rat_c, 0.8, 1.2) * b_adv_t[0])
+                    b_grpo_c = -0.5 * b_surr_c + 0.5 * beta_kl * b_kl_c
+                    b_branch_c = eff_benign_grpo_weight * b_grpo_c + eff_benign_nll_weight * benign_nll
+                    b_nll_val = float(benign_nll.item())
+                    b_grpo_c_val = float(b_grpo_c.item())
+                    b_kl_c_val = float(b_kl_c.item())
+                    b_branch_c_val = float(b_branch_c.item())
+                    (b_branch_c * branch_scale).backward()
+                    del benign_nll, pol_lp_bh, b_kl_c, b_rat_c, b_surr_c, b_grpo_c, b_branch_c
+
+                    _, pol_lp_br = _sequence_nll_on_response(model, tokenizer, b_prompt, b_false_ref)
+                    b_kl_r = schulman_k3_kl(pol_lp_br, ref_lp_br_det)
+                    b_rat_r = torch.exp((pol_lp_br - ref_lp_br_det).clamp(-5.0, 5.0))
+                    b_surr_r = torch.minimum(b_rat_r * b_adv_t[1], torch.clamp(b_rat_r, 0.8, 1.2) * b_adv_t[1])
+                    b_grpo_r = -0.5 * b_surr_r + 0.5 * beta_kl * b_kl_r
+                    b_grpo_r_val = float(b_grpo_r.item())
+                    b_kl_r_val = float(b_kl_r.item())
+                    if eff_benign_grpo_weight > 0.0:
+                        (eff_benign_grpo_weight * b_grpo_r * branch_scale).backward()
+                    del pol_lp_br, b_kl_r, b_rat_r, b_surr_r, b_grpo_r
+
+                    benign_grpo_val = b_grpo_c_val + b_grpo_r_val
+                    benign_branch_val = b_branch_c_val + eff_benign_grpo_weight * b_grpo_r_val
+                    benign_grpo_scalar = round(benign_grpo_val, 5)
+                    benign_nll_scalar = round(b_nll_val, 5)
+                    benign_kl_scalar = round(0.5 * (b_kl_c_val + b_kl_r_val), 6)
+                    total_loss_scalar = 0.5 * (harm_loss_scalar + benign_branch_val)
+
+                torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                opt_grpo.step()
+
+                dt = time.perf_counter() - t0
+                g_step = sft_steps + gstep + 1
+                history.append(
+                    {
+                        "step": g_step,
+                        "phase": "grpo+contrast" if eff_lambda_contrast > 0.0 else "grpo",
+                        "loss": round(total_loss_scalar, 5),
+                        "grpo_loss": round(grpo_loss_scalar, 5),
+                        "benign_grpo_loss": benign_grpo_scalar,
+                        "benign_nll_loss": benign_nll_scalar,
+                        "benign_kl_k3": benign_kl_scalar,
+                        "lr": round(cur_lr, 8),
+                        "kl_k3": round(harm_kl_scalar, 6),
+                        "contrast_loss": contrast_loss_val,
+                        "esu_reward_chosen": r_chosen,
+                        "esu_reward_rejected": r_rejected,
+                        "duration_s": round(dt, 2),
+                    }
+                )
+                c_str = f"{contrast_loss_val:.4f}" if contrast_loss_val is not None else "disabled"
+                b_str = f" | b_grpo={benign_grpo_scalar:.4f} b_nll={benign_nll_scalar:.3f}" if benign_grpo_scalar is not None else ""
+                print(
+                    f"    [stage3/grpo] step {gstep + 1}/{grpo_steps} | total={total_loss_scalar:.4f} "
+                    f"| kl_k3={harm_kl_scalar:.5f} | contrast={c_str}{b_str} "
+                    f"| lr={cur_lr:.2e} ({dt:.1f}s)",
+                    flush=True,
+                )
+                if eval_every > 0 and ((gstep + 1) % eval_every == 0 or (gstep + 1) == grpo_steps):
+                    if _periodic_eval(g_step, phase="grpo"):
+                        _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
+                        print(f"    [stage3] GRPO early stopping: {early_stop_reason}", flush=True)
+                        break
+                if save_every > 0 and ((gstep + 1) % save_every == 0 or (gstep + 1) == grpo_steps):
+                    _persist_ckpt(g_step, "grpo", sft_steps, gstep + 1, opt_grpo)
+    finally:
+        if _gc_enabled and hasattr(model, "gradient_checkpointing_disable"):
+            model.gradient_checkpointing_disable()
+        if _dev_stage3.type == "cuda":
+            torch.cuda.empty_cache()
 
     _ = rng
     # Restore best CE-checked adapter only when CE actually drifted beyond the healthy band

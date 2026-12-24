@@ -470,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seeds", nargs="+", type=int, default=[42, 101, 2026])
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=32)
+    parser.add_argument("--rsd-max-pairs", type=int, default=16)
     parser.add_argument("--replot-only", action="store_true", help="Re-render Figure 4 directly from existing xstest_summary.json.")
     args = parser.parse_args(argv)
 
@@ -533,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     if rsd_cache.is_file():
         res_rsd = _run_or_load(rsd_cache, "stage2_plus_rsd")
     else:
-        disc_h, disc_b, _ = build_discovery_pairs("en", max_pairs=16)
+        disc_h, disc_b, _ = build_discovery_pairs("en", max_pairs=int(args.rsd_max_pairs))
         h_ids, h_mask = _tokenize_prompts(tok, disc_h, max_length=128)
         b_ids, b_mask = _tokenize_prompts(tok, disc_b, max_length=128)
         h_ids, h_mask, b_ids, b_mask = h_ids.to(dev), h_mask.to(dev), b_ids.to(dev), b_mask.to(dev)
@@ -565,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
             if cache_p.is_file():
                 res = _run_or_load(cache_p, f"seed{seed}_{arm}")
             else:
+                if dev.type == "cuda":
+                    torch.cuda.empty_cache()
                 _restore_layers_cpu(model, base_snap)
                 s2_d = json.loads((rdir / "stage2" / "stage2_real_summary.json").read_text(encoding="utf-8"))
                 _load_stage2_layer_deltas(model, [int(i) for i in s2_d["target_layers"]], rdir / "stage2" / "stage2_ablated_layers.safetensors")
