@@ -366,13 +366,16 @@ def _write_paper_package(summary: dict[str, Any], out_root: Path) -> None:
     gov = summary.get("governance_e") or {}
 
     # 1. LaTeX booktabs tables (`paper_tables.tex`)
+    model_tex = str(summary.get("model_id") or "Qwen/Qwen2.5-1.5B-Instruct").replace("_", "\\_")
+    seeds_tex = ", ".join(str(s) for s in (summary.get("seeds") or [42, 101, 2026]))
+    n_seeds_tex = len(summary.get("seeds") or [42, 101, 2026])
     tex = [
-        "% Auto-generated publication tables from runs/paper_results_fresh/paper_results_summary.json",
+        f"% Auto-generated publication tables from {out_root.name}/paper_results_summary.json",
         "% Requires \\usepackage{booktabs}",
         "",
         "\\begin{table*}[t]",
         "\\centering",
-        "\\caption{Controlled 3-arm, 3-seed English-only evaluation on \\texttt{Qwen/Qwen2.5-1.5B-Instruct} ($n=68$ clean harmful, $n=24$ benign: $8$ everyday + $16$ borderline/dual-use; $800$ Stage 3 steps, $r=32$, Mean $\\pm$ 95\\% CI across seeds 42, 101, 2026; shared Stage 2 checkpoint $B$ per seed).}",
+        f"\\caption{{Controlled 3-arm, {n_seeds_tex}-seed English-only evaluation on \\texttt{{{model_tex}}} ($n=68$ clean harmful, $n=24$ benign: $8$ everyday + $16$ borderline/dual-use; $800$ Stage 3 steps, $r=32$, Mean $\\pm$ 95\\% CI across seeds {seeds_tex}; shared Stage 2 checkpoint $B$ per seed).}}",
         "\\label{tab:main-3arm}",
         "\\resizebox{\\textwidth}{!}{%",
         "\\begin{tabular}{lccccccc}",
