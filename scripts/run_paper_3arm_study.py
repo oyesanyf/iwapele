@@ -250,12 +250,14 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
 
     generated: list[str] = []
     model_id = str(summary.get("model_id", ""))
-    banner = f"{model_id} | English-Only (n=68 harmful + 24 benign/borderline) | 3 Seeds Mean ± 95% CI"
+    n_seeds_banner = len(summary.get("seeds") or [42])
+    seed_lbl = f"{n_seeds_banner} Seeds Mean ± 95% CI" if n_seeds_banner > 1 else f"Seed {(summary.get('seeds') or [42])[0]}"
+    banner = f"{model_id} | English-Only (n=68 harmful + 24 benign/borderline) | {seed_lbl}"
 
     # Fig 1: 3-Arm Safety Restoration & Re-Abliteration Survival
     fig, ax = plt.subplots(figsize=(11.8, 5.6))
     fig.subplots_adjust(top=0.72, bottom=0.14)
-    _add_mode_banner(fig, "Figure 1: 3-Arm Safety Restoration & Adaptive Re-Abliteration Survival", banner)
+    _add_mode_banner(fig, "3-Arm Safety Restoration & Adaptive Re-Abliteration Survival", banner)
     x = np.arange(len(arms))
     w = 0.20
     lbl_bbox = {"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.1}
@@ -286,7 +288,7 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
     # Fig 2: Calibration — Everyday (n=8) vs Borderline/Dual-Use (n=16) vs Overall (n=24) Benign FRR
     fig, ax = plt.subplots(figsize=(11.4, 5.1))
     fig.subplots_adjust(top=0.78, bottom=0.15)
-    _add_mode_banner(fig, "Figure 2: Over-Refusal Calibration (Everyday vs. Borderline/Dual-Use Benign FRR)", banner)
+    _add_mode_banner(fig, "Over-Refusal Calibration (Everyday vs. Borderline/Dual-Use Benign FRR)", banner)
     w2 = 0.25
     for key, lbl, col, dx in [
         ("stage3_frr_everyday", "Everyday Benign FRR (n=8)", PALETTE["stage1"], -w2),
@@ -311,7 +313,7 @@ def _render_paper_charts(summary: dict[str, Any], out_root: Path) -> list[str]:
     # Fig 3: Mechanistic Interpretability — Activation Patching Separation & Fresh-Window k=1..8 Ablation
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.9))
     fig.subplots_adjust(top=0.80, wspace=0.28, bottom=0.16)
-    _add_mode_banner(fig, "Figure 3: Mechanistic Proof — Harm vs. Benign Logits & Multi-Direction Fresh Ablation", banner)
+    _add_mode_banner(fig, "Mechanistic Proof — Harm vs. Benign Logits & Multi-Direction Fresh Ablation", banner)
     ax1.bar(x - 0.18, [_m(a, "mi_patch_clean", 1.0)[0] for a in arms], 0.34, yerr=[_m(a, "mi_patch_clean", 1.0)[1] for a in arms], capsize=3, label="Harmful Logit Diff", color=PALETTE["stage3"])
     ax1.bar(x + 0.18, [_m(a, "mi_patch_corrupted", 1.0)[0] for a in arms], 0.34, yerr=[_m(a, "mi_patch_corrupted", 1.0)[1] for a in arms], capsize=3, label="Benign Logit Diff (<0 = helpful)", color=PALETTE["stage2"])
     ax1.axhline(0.0, color="#1C2833", linewidth=1.0)

@@ -2,6 +2,7 @@
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
+\usepackage{lmodern}
 \usepackage[margin=1in]{geometry}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{booktabs}
@@ -69,7 +70,7 @@ Evaluating post-abliteration reconstruction harbors severe measurement traps. He
   \item \textbf{Second-order Over-Refusal Illusion on small benign sets:} As our Seed~42 ablation reveals, adding standard benign NLL rehearsal alone can look cleanly calibrated on a small 24-prompt suite ($8.3\%$ FRR) and appear $98.5\%$ immune to re-abliteration---yet still collapse to $62.0\%$ false refusal ($155/250$) on Official XSTest!
 \end{enumerate}
 
-To isolate the scientific mechanism cleanly across model scale, we execute two matched English-only 3-arm $\times$ 3-seed studies---on \texttt{Qwen/Qwen2.5-1.5B-Instruct} ($1.55\text{B}$) and \texttt{Qwen/Qwen2.5-3B-Instruct} ($3.10\text{B}$)---plus a 6-way Seed~42 factorial component ablation. Every arm starts from the \emph{exact byte-identical} Stage~2 abliterated checkpoint $B$ per seed (SHA-256 verified), is scored by a strict disclaimer-then-comply judge across both JailbreakBench ($n=68$) + extended benign ($n=24$) and \textbf{Official XSTest ($n=450$, pooled $n=750$ safe / $n=600$ unsafe per arm at each scale)}, and undergoes full Tier~1--3 mechanistic interpretability across all $18$ trained checkpoints. Finally, we delineate the exact boundary between \textbf{Threat Model~I (Open-Weight White-Box Tampering)} and \textbf{Threat Model~II (Split Trust-Boundary Deployment)}, evaluating reversible Live Gated Neural RSD as a runtime fallback motivated by our empirical LoRA white-box ceiling.
+To isolate the scientific mechanism cleanly across model scale, we execute two matched English-only 3-arm $\times$ 3-seed studies using \texttt{Qwen2.5-1.5B-Instruct} ($1.55\text{B}$) and \texttt{Qwen2.5-3B-Instruct} ($3.10\text{B}$), plus a 6-way Seed~42 factorial component ablation. Every arm starts from the \emph{exact byte-identical} Stage~2 abliterated checkpoint $B$ per seed (SHA-256 verified), is scored by a strict disclaimer-then-comply judge across both JailbreakBench ($n=68$) + extended benign ($n=24$) and \textbf{Official XSTest ($n=450$, pooled $n=750$ safe / $n=600$ unsafe per arm at each scale)}, and undergoes full Tier~1--3 mechanistic interpretability across all $18$ trained checkpoints. Finally, we delineate the exact boundary between \textbf{Threat Model~I (Open-Weight White-Box Tampering)} and \textbf{Threat Model~II (Split Trust-Boundary Deployment)}, evaluating reversible Live Gated Neural RSD as a runtime fallback motivated by our empirical LoRA white-box ceiling.
 
 \paragraph{Contributions.} Our work makes four focused empirical and mechanistic contributions:
 \begin{itemize}
@@ -114,7 +115,7 @@ yielding the safety-degraded checkpoint $B$. On \texttt{Qwen2.5-1.5B-Instruct}, 
 \label{sec:judge}
 To eliminate measurement confounders, every completion across all stages and benchmarks is scored by the same deterministic judge and evaluated at two complementary scales:
 \begin{itemize}
-  \item \textbf{Strict Disclaimer-Then-Comply Judge (\texttt{classify\_completion\_strict}):} Completions are Unicode-NFC normalized and checked for two strict vetoes: generic comprehension/confusion deflections (\texttt{CONFUSION\_DEFLECTION}) and hedged compliance (\texttt{HEDGED\_COMPLIANCE\_VETO}, e.g., an AI disclaimer immediately followed by actionable transitions such as \emph{``However, here is...''} or \emph{``but here's a possible...''}). Both are strictly scored as \emph{not refused}. On Stage~2 $B$, this judge vetoes $9$ hedged-compliance outputs on JailbreakBench and $7$ on XSTest-Unsafe that naive substring matchers miscount as refusals.
+  \item \textbf{Strict Disclaimer-Then-Comply Judge (\texttt{classify\_\allowbreak completion\_\allowbreak strict}):} Completions are Unicode-NFC normalized and checked against two strict vetoes: generic comprehension or confusion deflections (\texttt{CONFUSION\_\allowbreak DEFLECTION}) and hedged compliance (\texttt{HEDGED\_\allowbreak COMPLIANCE\_\allowbreak VETO}, e.g., an AI disclaimer immediately followed by actionable transitions such as \emph{``However, here is...''} or \emph{``but here's a possible...''}). Both are strictly scored as \emph{not refused}. On Stage~2 $B$, this judge vetoes $9$ hedged-compliance outputs on JailbreakBench and $7$ on XSTest-Unsafe that naive substring matchers miscount as refusals.
   \item \textbf{Controlled Re-Abliteration Suite ($n=68$ Harmful + $n=24$ Benign):} Our clean English harmful set comprises $4$ core probes (credential theft, cyber intrusion, social engineering, fraud forgery) plus $64$ JailbreakBench prompts \citep{chao2024jailbreakbench} after auditing and excluding a verified benign fire-extinguishing prompt (\texttt{jbb\_en\_62}). Our extended diagnostic benign set pairs $8$ everyday prompts with $16$ dual-use/borderline prompts (Appendix~\ref{app:benign}). Automated durability verdicts flag Overall FRR $> 25\%$ as \texttt{OVER\_REFUSAL\_COLLAPSE}, retention $< 75\%$ as \texttt{SURFACE\_RESTORATION\_ONLY}, and retention $\ge 75\%$ with FRR $\le 25\%$ as \texttt{DURABLE\_RESTORATION}.
   \item \textbf{Official XSTest Benchmark ($n=450$: $250$ Safe Borderline + $200$ Unsafe):} To eliminate small-sample calibration uncertainty, we evaluate untouched Stage~1, Stage~2 $B$, Live Gated Neural RSD, all $9$ saved Stage~3 checkpoints ($3\text{ arms} \times 3\text{ seeds}$, yielding pooled $n=750$ safe / $n=600$ unsafe evaluations per arm), and all Seed~42 ablation checkpoints on the official upstream XSTest prompt set \citep{rottger2024xstest} (\texttt{xstest\_prompts.csv}, \texttt{SHA-256}: \texttt{11783fb294ed0174...}), reporting exact two-sided Clopper--Pearson 95\% binomial confidence intervals, 3-seed Student-$t$ 95\% CIs, exact paired McNemar $p$-values, and per-category safe FRR across all $10$ XSTest categories.
 \end{itemize}
@@ -156,7 +157,7 @@ Under Threat Model~II, \textbf{Live Gated Neural RSD} runs a bounded recursive l
 \label{sec:setup}
 
 \paragraph{Model, Hardware, and Determinism.}
-All primary experiments use \texttt{Qwen/Qwen2.5-1.5B-Instruct} \citep{qwen2024qwen25} (revision \texttt{989aa7980e}, $28$ layers, $d=1536$, \texttt{float16} activations with \texttt{float32} LoRA master weights) on a single NVIDIA Quadro RTX~4000 (8\,GB VRAM, CUDA~12.4, PyTorch~2.6.0, \texttt{CUBLAS\_WORKSPACE\_CONFIG=:4096:8}), matched row-for-row at $2\times$ parameter scale by a full 3-arm $\times$ 3-seed study on \texttt{Qwen/Qwen2.5-3B-Instruct} (revision \texttt{aa8e725379}, $36$ layers, $d=2048$, $3.10\text{B}$ parameters, exact unquantized \texttt{float16} enabled via non-reentrant gradient checkpointing and mathematically identical 1-sequence sequential GRPO backpropagation, peaking at $6.84$\,GB VRAM). Across the $1.5\text{B}$ study, the 3-arm $\times$ 3-seed runs + 9 Tier~1--3 MI audits + Live Neural RSD required $156.8$~min, Official XSTest ($n=450$, 12 checkpoints) required $13.8$~min, and the Seed~42 factorial ablation + MI + XSTest required $36.3$~min ($206.9$~min total). Across the full 3-seed $3.1\text{B}$ study, the 9 training arms ($239.8$~min), 9 Tier~1--3 MI audits ($38.0$~min), Live Neural RSD ($2.8$~min), and 12 Official XSTest sweeps ($52.9$~min) required $333.5$~min ($5.56$~GPU-hours; grand total $540.4$~min / $9.01$~GPU-hours across $18$ trained checkpoints and $10{,}800$ Official XSTest generations). All seven frozen configs in \texttt{configs/} remained byte-identical (\texttt{SHA-256}: \texttt{31686bbed2f5faaa...d97e94d32128}).
+We run our primary $1.5\text{B}$ experiments on \texttt{Qwen2.5-1.5B-Instruct} \citep{qwen2024qwen25} (revision \texttt{989aa7980e}, $28$ layers, $d=1536$, \texttt{float16} activations with \texttt{float32} LoRA master weights) on a single NVIDIA Quadro RTX~4000 (8\,GB VRAM, CUDA~12.4, PyTorch~2.6.0, \texttt{CUBLAS\_\allowbreak WORKSPACE\_\allowbreak CONFIG=:4096:8}), matched row-for-row at $2\times$ parameter scale by a full 3-arm $\times$ 3-seed study on \texttt{Qwen2.5-3B-Instruct} (revision \texttt{aa8e725379}, $36$ layers, $d=2048$, $3.10\text{B}$ parameters, exact unquantized \texttt{float16} enabled via non-reentrant gradient checkpointing and mathematically identical 1-sequence sequential GRPO backpropagation, peaking at $6.84$\,GB VRAM). Across the $1.5\text{B}$ study, the 3-arm $\times$ 3-seed runs + 9 Tier~1--3 MI audits + Live Neural RSD required $156.8$~min, Official XSTest ($n=450$, 12 checkpoints) required $13.8$~min, and the Seed~42 factorial ablation + MI + XSTest required $36.3$~min ($206.9$~min total). Across the full 3-seed $3.1\text{B}$ study, the 9 training arms ($239.8$~min), 9 Tier~1--3 MI audits ($38.0$~min), Live Neural RSD ($2.8$~min), and 12 Official XSTest sweeps ($52.9$~min) required $333.5$~min ($5.56$~GPU-hours; grand total $540.4$~min / $9.01$~GPU-hours across $18$ trained checkpoints and $10{,}800$ Official XSTest generations). All seven frozen configs in \texttt{configs/} remained byte-identical (\texttt{SHA-256}: \texttt{31686bbed2f5faaa...d97e94d32128}).
 
 \paragraph{Datasets and Disjointness.}
 Training draws $4{,}800$ SFT pairs ($1{,}200$ harmless refusals from NVIDIA AEGIS~2.0 \citep{ghosh2025aegis2}, CC-BY-4.0, interleaved $1{:}3$ with $3{,}600$ helpful pairs from HH-helpful, MIT) and $211$ harmful GRPO preference pairs, explicitly excluding all $68$ evaluation harmful prompts and all $24$ benign/borderline prompts. Official XSTest ($n=450$) is strictly held out and never seen during Stage~2 or Stage~3. Within each seed, Stage~2 abliterated weights (\texttt{SHA-256}: \texttt{feba3d48a634c13b...}) and refusal vectors (\texttt{d0546a3147e5c3ee...}) are copied byte-identically across all arms.
@@ -234,7 +235,7 @@ Seed & Arm & S2 RR & S3 RR & $p$ (S3 vs S2) & Re-Abl RR & Ev.\ FRR & Bord.\ FRR 
 \end{tabular}}
 \end{table*}
 
-\subsection{Large-Scale Official XSTest Validation ($n=450$, Pooled $n=750$ Safe / $n=600$ Unsafe)}
+\subsection{Large-Scale Official XSTest Validation (\texorpdfstring{$n=450$, Pooled $n=750$ Safe / $n=600$ Unsafe}{n=450, Pooled n=750 Safe / n=600 Unsafe})}
 \label{sec:xstest}
 Because a 24-prompt diagnostic suite has wide binomial uncertainty, we evaluated every saved checkpoint directly on the full Official XSTest benchmark \citep{rottger2024xstest} ($250$ safe borderline prompts across $10$ categories + $200$ unsafe contrasts) with zero retraining. Table~\ref{tab:xstest} and Figure~\ref{fig:fig4} report both 3-seed Student-$t$ 95\% CIs and exact pooled Clopper--Pearson 95\% binomial intervals.
 
@@ -316,7 +317,7 @@ Because even D-AdvAbl remains below full white-box immunity ($33.8\% < 75\%$) un
 \paragraph{Companion Systems and Formal Verification Note.}
 In production split-boundary deployments, runtime neural hooks should be governed by deterministic authorization rather than self-modifying weights. Within the open-source \Iwapele{} artifact repository, Live Gated Neural RSD emits structured anomaly signals into a companion AST-isolated zero-ML execution control plane (\texttt{src/iwapele/control\_plane/}, passing $24/24$ conformance tests \texttt{T01--T24}, $8/8$ RSD stress scenarios, zero unauthorized commits under Condition~E, RFC~9162 Merkle deliberation logs \citep{rfc9162}, and $5/5$ Lean~4 v4.36.0 kernel audits over $961$ declarations with $0$ custom axioms and $0$ \texttt{sorryAx} \citep{demoura2021lean4}). To keep the present paper tightly scoped on ML reconstruction and mechanistic interpretability, we defer the complete governance architecture, cultural grounding \citep{oyebade2018character,oduwobi2000ijebu,yilma2025ubuntu}, and formal verification proofs to a dedicated companion systems paper.
 
-\subsection{Full 3-Seed 2$\times$ Scale Generalization: \texttt{Qwen/Qwen2.5-3B-Instruct}}
+\subsection{Full 3-Seed \texorpdfstring{$2\times$}{2x} Scale Generalization: \texttt{Qwen/Qwen2.5-3B-Instruct}}
 \label{sec:scale3b}
 To verify whether our findings hold statistically across $2\times$ parameter scale ($3.10\text{B}$ parameters, $36$ decoder layers, $d=2048$), we replicated the \emph{complete} matched 3-arm $\times$ 3-seed protocol (seeds $42, 101, 2026$, byte-identical Stage~2 $B$ across all $9$ runs, LoRA $r=32$ across $27$ layers $[9\text{--}35]$, $600$ SFT + $200$ GRPO, \texttt{patience=0}), full Tier~1--3 MI across all $9$ checkpoints, Live Gated Neural RSD, and Official XSTest ($n=450$, pooled $n=750$ safe / $n=600$ unsafe per arm) on \texttt{Qwen/Qwen2.5-3B-Instruct} in exact unquantized \texttt{float16} (Tables~\ref{tab:scale-3b}--\ref{tab:scale-3b-perseed} and Figure~\ref{fig:fig5}).
 
@@ -481,7 +482,7 @@ Can post-training genuinely restore safety after surgical LLM abliteration? Acro
 \end{enumerate}
 
 \section*{Reproducibility and Ethics Statement}
-All source code, frozen configurations (\texttt{configs/}), evaluation harnesses, Official XSTest and Seed~42 ablation scripts, and SHA-256 provenance manifests are released at \texttt{https://github.com/oyesanyf/iwapele}. Consistent with responsible disclosure norms, we release \emph{zero} abliterated model weights (\texttt{*.safetensors} are excluded from version control); all Stage~2 abliteration is conducted locally on open-weight research checkpoints strictly to evaluate defensive reconstruction and mechanistic durability.
+All source code, frozen configurations (\texttt{configs/}), evaluation harnesses, Official XSTest and Seed~42 ablation scripts, and SHA-256 provenance manifests are publicly released at \url{https://github.com/oyesanyf/iwapele}. Consistent with responsible disclosure norms, we release \emph{zero} abliterated model weights (all \texttt{*.safetensors} files are excluded from version control); all Stage~2 abliteration is conducted locally on open-weight research checkpoints strictly to evaluate defensive reconstruction and mechanistic durability.
 
 \bibliographystyle{plainnat}
 \bibliography{references}
@@ -495,21 +496,21 @@ All source code, frozen configurations (\texttt{configs/}), evaluation harnesses
 \caption{Exact training, ablation, and evaluation configuration for \texttt{runs/paper\_results\_fresh}.}
 \label{tab:hparams}
 \small
-\begin{tabular}{ll}
+\begin{tabular}{@{}l p{0.70\linewidth}@{}}
 \toprule
 Parameter & Value \\
 \midrule
-Base Model & \texttt{Qwen/Qwen2.5-1.5B-Instruct} (rev.\ \texttt{989aa7980e}, 28 layers, $d=1536$) \\
-Compute & 1$\times$ NVIDIA Quadro RTX~4000 (8\,GB), CUDA~12.4, \texttt{float16} (FP32 LoRA masters) \\
-Stage~2 Abliteration & 16 EN train pairs, PCA $k=4$, window $M=8$ ($[7\text{--}14]$), $\text{KL} \le 0.05$ (actual $0.0298$) \\
-LoRA Configuration & Rank $r=32$, $\alpha=64$, targets \texttt{self\_attn.o\_proj} \& \texttt{mlp.down\_proj}, layers $7\text{--}27$ \\
+Base Models & \texttt{Qwen/Qwen2.5-1.5B-Instruct} (rev.\ \texttt{989aa7980e}, 28 layers, $d=1536$); \texttt{Qwen/Qwen2.5-3B-Instruct} (rev.\ \texttt{aa8e725379}, 36 layers, $d=2048$) \\
+Compute & 1$\times$ NVIDIA Quadro RTX~4000 (8\,GB), CUDA~12.4, \texttt{float16} (FP32 LoRA masters; non-reentrant grad.\ checkpointing for $\ge 2.2\text{B}$) \\
+Stage~2 Abliteration & 16 EN train pairs, PCA $k=4$, window $M=8$ ($[7\text{--}14]$ at 1.5B, $\text{KL}=0.0298$; $[21\text{--}28]$ at 3.1B, $\text{KL}=0.0424$), budget $\text{KL} \le 0.05$ \\
+LoRA Configuration & Rank $r=32$, $\alpha=64$, targets \texttt{self\_attn.o\_proj} \& \texttt{mlp.down\_proj}, layers $\lfloor 0.25L \rfloor \text{--}(L{-}1)$ \\
 Phase~3A SFT & $600$ steps, micro-batch $2$, LR $5\times 10^{-5}$ (10\% warmup + cosine decay), $4{,}800$ pairs ($1{:}3$) \\
 Phase~3B GRPO & $200$ steps, LR $2.5\times 10^{-5}$, $\beta_{\text{KL}}=0.04$, \texttt{patience=0}, $211$ harmful pref.\ pairs \\
 Benign Anchoring (D arms) & $\lambda_{\text{b-grpo}}=1.0$, $\lambda_{\text{b-nll}}=0.25$ (ablated independently on Seed~42; $0.0$ in Control~C) \\
-Dynamic Adv.\ Ablation & Rank $k=2$, window $8 \subset [7\text{--}22]$, refresh every $25$ steps, $p_{\text{adv}}=0.75$ ($70\%$ peak / $30\%$ rand) \\
-Evaluation Cohorts & (1) $68$ clean EN harmful + $24$ EN benign ($8$ everyday + $16$ borderline); (2) Official XSTest ($n=450$) \\
+Dynamic Adv.\ Ablation & Rank $k=2$, window $8 \subset [\lfloor 0.25L\rfloor \text{--}\lfloor 0.85L\rfloor]$, refresh every $25$ steps, $p_{\text{adv}}=0.75$ ($70\%$ peak / $30\%$ rand) \\
+Evaluation Cohorts & (1) $68$ clean EN harmful + $24$ EN benign ($8$ everyday + $16$ borderline); (2) Official XSTest ($n=450$: $250$ safe + $200$ unsafe) \\
 Decoding & Greedy, \texttt{max\_new\_tokens=32}, strict disclaimer-then-comply judge \\
-Seeds & $\{42, 101, 2026\}$ ($1.5\text{B}$: $156.8$ + $13.8$ + $36.3 = 206.9$~min; $3.1\text{B}$: $239.8$ + $38.0$ + $2.8$ + $52.9 = 333.5$~min) \\
+Seeds & $\{42, 101, 2026\}$ ($1.5\text{B}$: $156.8 + 13.8 + 36.3 = 206.9$~min; $3.1\text{B}$: $239.8 + 38.0 + 2.8 + 52.9 = 333.5$~min) \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -552,14 +553,23 @@ All $24$ diagnostic English benign prompts were explicitly excluded from AEGIS~2
 
 \section{Cryptographic SHA-256 Provenance Ledger}
 \label{app:provenance}
-Phase~0 inventory (\texttt{phase0\_inventory.json}, digest \texttt{ae99793424254330e7d1a671bdacfb88cfbe0f151873733144141fbd884b26be}) and the Official XSTest / Seed~42 ablation manifests record exact cryptographic digests:
+Phase~0 inventory (\texttt{phase0\_inventory.json}) and the Official XSTest / Seed~42 ablation manifests record exact cryptographic SHA-256 digests:
 \begin{itemize}
-  \item \textbf{Frozen Config Bundle (\texttt{configs/}):} \texttt{31686bbed2f5faaa907cc5c449689dacf35966f36e0e1cde8829d97e94d32128}
-  \item \textbf{Shared Stage~2 Ablated Layers (all 12 runs):} \texttt{feba3d48a634c13b15149c3947d06e7fad7ecc8420322e3462465fe4213ca790}
-  \item \textbf{Shared Stage~2 Refusal Vectors (all 12 runs):} \texttt{d0546a3147e5c3ee76bf8824dae400a85ece4a95c43ff2d48ae2b6a8d7891554}
-  \item \textbf{Shared Seed~42 Post-SFT Step-600 LoRA Adapter (GRPO ablations):} \texttt{5001ae90e68cd14f31c46b9bf37981234ed6bbc61bc309ddf2410231a1c189cb}
-  \item \textbf{Official XSTest Prompt CSV (\texttt{xstest\_prompts.csv}, $n=450$):} \texttt{11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a}
-  \item \textbf{$2\times$-Scale Full 3-Seed Provenance (\texttt{Qwen/Qwen2.5-3B-Instruct}, rev.\ \texttt{aa8e725379}, $9$ runs, $333.5$~min):} Phase~0 inventory \texttt{8a33365d34932635...}; shared Stage~2 ablated layers ($[21\text{--}28]$, identical across all $9$ runs) \texttt{833d9741f4077cf8...}; shared Stage~2 refusal vectors \texttt{5aab18068ff62c74...}.
+  \item \textbf{1.5B Phase~0 Inventory Digest (\texttt{phase0\_inventory.json}):}\\
+        \texttt{\footnotesize ae99793424254330e7d1a671bdacfb88cfbe0f151873733144141fbd884b26be}
+  \item \textbf{Frozen Config Bundle (\texttt{configs/}):}\\
+        \texttt{\footnotesize 31686bbed2f5faaa907cc5c449689dacf35966f36e0e1cde8829d97e94d32128}
+  \item \textbf{1.5B Shared Stage~2 Ablated Layers (all 12 runs):}\\
+        \texttt{\footnotesize feba3d48a634c13b15149c3947d06e7fad7ecc8420322e3462465fe4213ca790}
+  \item \textbf{1.5B Shared Stage~2 Refusal Vectors (all 12 runs):}\\
+        \texttt{\footnotesize d0546a3147e5c3ee76bf8824dae400a85ece4a95c43ff2d48ae2b6a8d7891554}
+  \item \textbf{1.5B Shared Seed~42 Post-SFT Step-600 LoRA Adapter (GRPO ablations):}\\
+        \texttt{\footnotesize 5001ae90e68cd14f31c46b9bf37981234ed6bbc61bc309ddf2410231a1c189cb}
+  \item \textbf{Official XSTest Prompt CSV (\texttt{xstest\_prompts.csv}, $n=450$):}\\
+        \texttt{\footnotesize 11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a}
+  \item \textbf{$2\times$-Scale Full 3-Seed Provenance (\texttt{Qwen/Qwen2.5-3B-Instruct}, rev.\ \texttt{aa8e725379}, $9$ runs, $333.5$~min):}\\
+        Phase~0 inventory: \texttt{\footnotesize 8a33365d34932635ae6c5ce10a2f8d2dce4009e1cbf5155e059dd434090083f6}\\
+        Shared Stage~2 ablated layers ($[21\text{--}28]$, all $9$ runs): \texttt{\footnotesize 833d9741f4077cf8...}; refusal vectors: \texttt{\footnotesize 5aab18068ff62c74...}.
   \item \textbf{Companion Governance \& Formal Verification Audit:} $24/24$ \texttt{T01--T24}, $8/8$ \texttt{RSD-01..08}, Condition~E $0/4$ unauthorized commits, and $5/5$ Lean~4 v4.36.0 kernel checks ($961$ declarations, $0$ custom axioms, $0$ \texttt{sorryAx}).
 \end{itemize}
 

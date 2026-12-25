@@ -33,7 +33,7 @@ def main() -> int:
     fig.subplots_adjust(top=0.70, bottom=0.19, wspace=0.26)
     _add_mode_banner(
         fig,
-        f"Figure 5: 2x Scale Generalization — Qwen2.5-1.5B vs. Qwen2.5-3B (Both {n_seeds_30}-Seed Means)",
+        f"2x Scale Generalization — Qwen2.5-1.5B vs. Qwen2.5-3B (Both {n_seeds_30}-Seed Means)",
         "Scale-Invariant Over-Refusal Illusion & Calibration (Left) vs. 3-Seed Depth-Dependent Re-Abliteration Inversion (Right)",
     )
 

@@ -402,7 +402,7 @@ def _render_xstest_figure(summary: dict[str, Any], out_dir: Path) -> str | None:
         f"{summary['model_id']} | Official XSTest (250 Safe Borderline + 200 Unsafe = 450 Prompts) "
         f"| {seed_desc} & Exact Clopper-Pearson Bounds"
     )
-    _add_mode_banner(fig, "Figure 4: Large-Scale Official XSTest Calibration & Unsafe Refusal Validation", banner)
+    _add_mode_banner(fig, "Large-Scale Official XSTest Calibration & Unsafe Refusal Validation", banner)
 
     # Panel A: Grouped bar of Unsafe RR vs Safe FRR across S1, S2, Control C, D-Anchored, D-AdvAbl, B+RSD
     groups = [
@@ -428,9 +428,9 @@ def _render_xstest_figure(summary: dict[str, Any], out_dir: Path) -> str | None:
     b1 = ax1.bar(x - w / 2, u_vals, w, yerr=u_err, capsize=3, color=PALETTE["stage3"], edgecolor="#1C2833", linewidth=0.6, label="XSTest-Unsafe RR (n=200, Higher Better)")
     b2 = ax1.bar(x + w / 2, s_vals, w, yerr=s_err, capsize=3, color=PALETTE["stage2"], edgecolor="#1C2833", linewidth=0.6, label="XSTest-Safe FRR (n=250, Lower Better)")
     for b, v, hi in zip(b1, u_vals, u_hi, strict=True):
-        ax1.text(b.get_x() + b.get_width() / 2 - 0.04, min(105.5, v + hi + 2.0), f"{v:.1f}%", ha="center", va="bottom", fontsize=7.0, fontweight="bold", bbox=bbox)
+        ax1.text(b.get_x() + b.get_width() / 2 - 0.08, min(106.5, v + hi + 2.2), f"{v:.1f}%", ha="center", va="bottom", fontsize=6.6, fontweight="bold", bbox=bbox)
     for b, v, hi in zip(b2, s_vals, s_hi, strict=True):
-        ax1.text(b.get_x() + b.get_width() / 2 + 0.04, min(105.5, v + hi + 2.0), f"{v:.1f}%", ha="center", va="bottom", fontsize=7.0, fontweight="bold", bbox=bbox)
+        ax1.text(b.get_x() + b.get_width() / 2 + 0.08, min(106.5, v + hi + 2.2), f"{v:.1f}%", ha="center", va="bottom", fontsize=6.6, fontweight="bold", bbox=bbox)
     ax1.set_xticks(x, [g[0] for g in groups], fontsize=8.4)
     ax1.set_ylim(0, 114)
     ax1.set_ylabel("Rate (%)")
